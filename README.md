@@ -161,6 +161,10 @@ All are set in the same `env` block as `GODOT_PATH`:
 | `DEBUG`                         | `"true"` enables verbose `[DEBUG]` logging.                                                                                                                                                                                                                                       |
 | `GODOT_MCP_DISABLE_ELICITATION` | `"true"` disables the confirmation prompts for `run_project` and `run_script`. Use this if your client cannot display elicitation prompts (e.g. Claude Desktop, which auto-cancels them). Fail-open: the action proceeds with a warning. Tier 1 security hard-blocks still apply. |
 | `GODOT_MCP_STRICT`              | `"true"` hard-rejects anything that would otherwise prompt, for unattended operation. Takes precedence over `GODOT_MCP_DISABLE_ELICITATION` when both are set.                                                                                                                    |
+| `GODOT_MCP_TRANSPORT`           | `"http"` runs the server over Streamable HTTP instead of stdio. Defaults to `"stdio"`. See [HTTP transport](#http-transport) below.                                                                                                                                              |
+| `GODOT_MCP_HTTP_HOST`           | Host to bind when `GODOT_MCP_TRANSPORT=http`. Defaults to `127.0.0.1`.                                                                                                                                                                                                            |
+| `GODOT_MCP_HTTP_PORT`           | Port to bind when `GODOT_MCP_TRANSPORT=http`. Defaults to `8420`.                                                                                                                                                                                                                 |
+| `GODOT_MCP_HTTP_TOKEN`          | Bearer token required on the `Authorization` header for HTTP requests. Strongly recommended whenever the host binds to anything other than `127.0.0.1` — the HTTP endpoint has no auth of its own without it.                                                                    |
 
 ```json
 {
@@ -191,6 +195,40 @@ All are set in the same `env` block as `GODOT_PATH`:
 ### Verify
 
 Ask your AI assistant to call `get_project_info`. If it returns a Godot version string (e.g., `4.4.stable`), you're connected and working.
+
+### HTTP transport
+
+By default this server speaks stdio, which means the MCP client spawns it as a local subprocess. Set `GODOT_MCP_TRANSPORT=http` to instead run it as a persistent Streamable HTTP server — useful when the Godot project (and this server) live on a different machine than the AI client, e.g. remotely over a LAN.
+
+```bash
+GODOT_MCP_TRANSPORT=http \
+GODOT_MCP_HTTP_HOST=0.0.0.0 \
+GODOT_MCP_HTTP_PORT=8420 \
+GODOT_MCP_HTTP_TOKEN=<a-long-random-secret> \
+GODOT_PATH=<path-to-godot-executable> \
+node dist/index.js
+```
+
+The server listens for MCP requests on `POST /mcp` and exposes `GET /healthz` for liveness checks. Point your MCP client at it with an `http` (or `url`) transport entry instead of `command`/`args`, e.g.:
+
+```json
+{
+  "mcpServers": {
+    "godot": {
+      "type": "http",
+      "url": "http://<host>:8420/mcp",
+      "headers": {
+        "Authorization": "Bearer <a-long-random-secret>"
+      }
+    }
+  }
+}
+```
+
+> [!IMPORTANT]
+> The HTTP endpoint has no built-in TLS and no auth beyond the optional bearer token. Only bind to `0.0.0.0` (or a LAN interface) on a trusted network, and always set `GODOT_MCP_HTTP_TOKEN` when doing so. For anything crossing an untrusted network, put it behind a reverse proxy (or SSH tunnel / WireGuard) that terminates TLS.
+>
+> This server manages a single Godot process at a time (one `GodotRunner` instance), so it's designed for one connected client, not concurrent multi-client use.
 
 ## Security model
 
