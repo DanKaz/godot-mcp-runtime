@@ -10,7 +10,10 @@
 // Lower-level `Server` is deliberate; see CONTRIBUTING.md "MCP SDK: Server vs McpServer".
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createServer, type Server as HttpServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 
 import type { GodotServerConfig } from './utils/godot-runner.js';
 import { GodotRunner } from './utils/godot-runner.js';
@@ -23,6 +26,7 @@ import { autoloadToolDefinitions } from './tools/autoload-tools.js';
 import { projectToolDefinitions } from './tools/project-tools.js';
 import { sceneToolDefinitions } from './tools/scene-tools.js';
 import { nodeToolDefinitions } from './tools/node-tools.js';
+import { scriptToolDefinitions } from './tools/script-tools.js';
 import { validateToolDefinitions } from './tools/validate-tools.js';
 
 export const allToolDefinitions = [
@@ -31,6 +35,7 @@ export const allToolDefinitions = [
   ...projectToolDefinitions,
   ...sceneToolDefinitions,
   ...nodeToolDefinitions,
+  ...scriptToolDefinitions,
   ...validateToolDefinitions,
 ];
 
@@ -41,6 +46,7 @@ Tool categories:
 - Scene editing (headless): create_scene, add_node, load_sprite, save_scene, export_mesh_library, batch_scene_operations
 - Node editing (headless): delete_nodes, set_node_properties, get_node_properties, attach_script, get_scene_tree, duplicate_node, get_node_signals, connect_signal, disconnect_signal
 - Runtime (requires run_project or attach_project): take_screenshot, simulate_input, get_ui_elements, run_script
+- Script files (no Godot process): create_script, update_script, edit_script, rename_script, read_script, get_script_info, delete_scripts
 - Project config (no Godot process): list_autoloads, add_autoload, remove_autoload, update_autoload, get_project_files, search_project, get_scene_dependencies, get_project_settings
 - Validation: validate
 
@@ -87,6 +93,7 @@ class GodotMcpServer {
   private server: Server;
   private runner: GodotRunner;
   private ctx: McpContext;
+  private httpServer: HttpServer | undefined;
 
   constructor(config?: GodotServerConfig) {
     this.runner = new GodotRunner(config);
@@ -137,6 +144,9 @@ class GodotMcpServer {
     console.error('[SERVER] Cleaning up resources');
     await this.runner.stopProject();
     await this.server.close();
+    if (this.httpServer) {
+      await new Promise<void>((resolve) => this.httpServer!.close(() => resolve()));
+    }
   }
 
   private setupToolHandlers() {
@@ -166,13 +176,89 @@ class GodotMcpServer {
       // GODOT_PATH, no binary found, etc.). Don't duplicate with a generic
       // warning here — the runner's message names the actual cause.
 
-      const transport = new StdioServerTransport();
-      await this.server.connect(transport);
-      console.error('Godot MCP server running on stdio');
+      const transportMode = (process.env.GODOT_MCP_TRANSPORT || 'stdio').toLowerCase();
+
+      if (transportMode === 'http') {
+        await this.runHttp();
+      } else {
+        const transport = new StdioServerTransport();
+        await this.server.connect(transport);
+        console.error('Godot MCP server running on stdio');
+      }
     } catch (error: unknown) {
       console.error('[SERVER] Failed to start:', getErrorMessage(error));
       process.exit(1);
     }
+  }
+
+  /**
+   * Runs the server over Streamable HTTP instead of stdio. One transport
+   * instance is shared across all requests — this server is designed for a
+   * single connected client at a time (mirrors the single-process-per-Godot-
+   * project model that GodotRunner already assumes), so per-session transport
+   * pooling would add complexity with no real benefit here.
+   */
+  private async runHttp() {
+    const host = process.env.GODOT_MCP_HTTP_HOST || '127.0.0.1';
+    const port = Number(process.env.GODOT_MCP_HTTP_PORT || '8420');
+    const token = process.env.GODOT_MCP_HTTP_TOKEN;
+
+    if (!token) {
+      console.error(
+        '[SERVER] WARNING: GODOT_MCP_HTTP_TOKEN is not set. The HTTP endpoint will accept ' +
+          'unauthenticated requests from anything that can reach it on the network.',
+      );
+    }
+
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: () => randomUUID(),
+    });
+    // StreamableHTTPServerTransport's onclose/onerror/onmessage setters accept
+    // `| undefined` (matching the base Transport class), but the `Transport`
+    // interface declares them as plain optional properties. Under
+    // exactOptionalPropertyTypes that's a real mismatch upstream in the SDK's
+    // own types, not something we can satisfy structurally — same rationale
+    // as the elicitInput cast above.
+    await this.server.connect(transport as unknown as Parameters<typeof this.server.connect>[0]);
+
+    const httpServer = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost');
+
+      if (url.pathname === '/healthz') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok');
+        return;
+      }
+
+      if (url.pathname !== '/mcp') {
+        res.writeHead(404).end('Not Found');
+        return;
+      }
+
+      if (token) {
+        const header = req.headers.authorization;
+        if (header !== `Bearer ${token}`) {
+          res
+            .writeHead(401, { 'Content-Type': 'application/json' })
+            .end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+      }
+
+      transport.handleRequest(req, res).catch((error: unknown) => {
+        console.error('[SERVER] Error handling HTTP request:', getErrorMessage(error));
+        if (!res.headersSent) {
+          res.writeHead(500).end('Internal Server Error');
+        }
+      });
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      httpServer.once('error', reject);
+      httpServer.listen(port, host, resolve);
+    });
+
+    this.httpServer = httpServer;
+    console.error(`Godot MCP server running on http://${host}:${port}/mcp`);
   }
 }
 

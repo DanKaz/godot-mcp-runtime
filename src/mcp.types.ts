@@ -6,6 +6,7 @@ import type { nodeToolDefinitions } from './tools/node-tools.js';
 import type { projectToolDefinitions } from './tools/project-tools.js';
 import type { runtimeToolDefinitions } from './tools/runtime-tools.js';
 import type { sceneToolDefinitions } from './tools/scene-tools.js';
+import type { scriptToolDefinitions } from './tools/script-tools.js';
 import type { validateToolDefinitions } from './tools/validate-tools.js';
 
 export interface OperationParams {
@@ -74,5 +75,6 @@ export type ToolName = (
   | typeof projectToolDefinitions
   | typeof runtimeToolDefinitions
   | typeof sceneToolDefinitions
+  | typeof scriptToolDefinitions
   | typeof validateToolDefinitions
 )[number]['name'];

@@ -57,6 +57,20 @@ All mutation operations save automatically. Property and delete tools take alway
 | `connect_signal`      | Connect a signal to a method on another node                              |
 | `disconnect_signal`   | Disconnect a signal connection                                            |
 
+## Script Files (no Godot process required)
+
+Plain filesystem operations on `.gd` files — no Godot process is spawned, so these are fast. Edits are not picked up by an already-running `run_project` process until it's restarted.
+
+| Tool              | Description                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------------ |
+| `create_script`   | Create a new .gd file with the given source; errors if one already exists                        |
+| `update_script`   | Overwrite an existing .gd file's full contents; errors if it doesn't exist                       |
+| `edit_script`     | Apply one or more find-and-replace edits matched by exact text, not line numbers; all-or-nothing |
+| `rename_script`   | Rename/move a .gd file and rewrite every res:// reference to it across .tscn and .gd files       |
+| `read_script`     | Read a .gd file's raw source                                                                     |
+| `get_script_info` | Parse a .gd file's extends, class_name, signals, @export vars, and function signatures           |
+| `delete_scripts`  | Delete one or more .gd files (always-array `scriptPaths`); warns if a scene still references one |
+
 ## Project Config (no Godot process required)
 
 These tools edit `project.godot` directly or read the filesystem. Safe to use even when autoloads are broken.
