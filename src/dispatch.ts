@@ -68,6 +68,16 @@ import {
   handleDisconnectSignal,
 } from './tools/node-tools.js';
 
+import {
+  handleCreateScript,
+  handleUpdateScript,
+  handleEditScript,
+  handleRenameScript,
+  handleDeleteScripts,
+  handleReadScript,
+  handleGetScriptInfo,
+} from './tools/script-tools.js';
+
 import { handleValidate } from './tools/validate-tools.js';
 
 export const toolDispatch = {
@@ -111,6 +121,15 @@ export const toolDispatch = {
   get_node_signals: handleGetNodeSignals,
   connect_signal: handleConnectSignal,
   disconnect_signal: handleDisconnectSignal,
+
+  // Script tools
+  create_script: (_runner, args) => handleCreateScript(args),
+  update_script: (_runner, args) => handleUpdateScript(args),
+  edit_script: (_runner, args) => handleEditScript(args),
+  rename_script: (_runner, args) => handleRenameScript(args),
+  delete_scripts: (_runner, args) => handleDeleteScripts(args),
+  read_script: (_runner, args) => handleReadScript(args),
+  get_script_info: (_runner, args) => handleGetScriptInfo(args),
 
   // Validate tools
   validate: handleValidate,
