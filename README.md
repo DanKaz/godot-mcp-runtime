@@ -1,7 +1,11 @@
 # Godot MCP Runtime
 
 > [!NOTE]
-> This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling. It adds a `GODOT_MCP_TRANSPORT=http` option (see [HTTP transport](#http-transport)) so the server can run persistently on a remote host instead of only as a locally-spawned stdio subprocess. Not published to npm — built from source and run directly with `node`. All upstream credit and the original MIT license apply; see [LICENSE](LICENSE) for both copyright notices.
+> This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling, with two additions on top of upstream:
+> - A `GODOT_MCP_TRANSPORT=http` option (see [HTTP transport](#http-transport)) so the server can run persistently on a remote host instead of only as a locally-spawned stdio subprocess.
+> - Script CRUD tools — `create_script`, `update_script`, `edit_script`, `rename_script`, `delete_scripts`, `read_script`, and `get_script_info`, filesystem-only `.gd` operations that work without a running Godot process; `rename_script` also rewrites `res://` references across `.tscn`/`.gd` files. See [`docs/tools.md`](docs/tools.md#script-files-no-godot-process-required) for the full list.
+>
+> Not published to npm — built from source and run directly with `node`. All upstream credit and the original MIT license apply; see [LICENSE](LICENSE) for both copyright notices.
 
 <p align="center">
   <a href="https://modelcontextprotocol.io/introduction"><img src="https://badge.mcpx.dev?type=server" alt="MCP Server"></a>
