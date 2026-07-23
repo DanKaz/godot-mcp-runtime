@@ -1,5 +1,9 @@
 # Godot MCP Runtime
 
+<p align="center">
+  <a href="https://buymeacoffee.com/dankaz"><img src="bmc-button.png" alt="Buy Me A Coffee" height="30"></a>
+</p>
+
 > [!NOTE]
 > This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling, with two additions on top of upstream:
 > - A `GODOT_MCP_TRANSPORT=http` option (see [HTTP transport](#http-transport)) so the server can run persistently on a remote host instead of only as a locally-spawned stdio subprocess.
