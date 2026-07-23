@@ -1,15 +1,12 @@
 # Godot MCP Runtime
 
-<p align="center">
-  <a href="https://glama.ai/mcp/servers/@Erodenn/godot-mcp-runtime"><img width="380" height="200" src="https://glama.ai/mcp/servers/@Erodenn/godot-mcp-runtime/badge" alt="godot-mcp-runtime MCP server"></a>
-</p>
+> [!NOTE]
+> This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling. It adds a `GODOT_MCP_TRANSPORT=http` option (see [HTTP transport](#http-transport)) so the server can run persistently on a remote host instead of only as a locally-spawned stdio subprocess. Not published to npm — built from source and run directly with `node`. All upstream credit and the original MIT license apply; see [LICENSE](LICENSE) for both copyright notices.
 
 <p align="center">
   <a href="https://modelcontextprotocol.io/introduction"><img src="https://badge.mcpx.dev?type=server" alt="MCP Server"></a>
-  <a href="https://www.npmjs.com/package/godot-mcp-runtime"><img src="https://img.shields.io/npm/v/godot-mcp-runtime" alt="npm version"></a>
-  <a href="https://www.npmjs.com/package/godot-mcp-runtime"><img src="https://img.shields.io/npm/dt/godot-mcp-runtime" alt="npm downloads"></a>
-  <a href="LICENSE"><img src="https://badgen.net/github/license/Erodenn/godot-mcp-runtime" alt="License: MIT"></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/node/v/godot-mcp-runtime" alt="Node.js"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/node-%3E%3D20-brightgreen" alt="Node.js"></a>
 </p>
 
 A lightweight [MCP](https://modelcontextprotocol.io/) server that pairs comprehensive headless editing with full runtime control over a [Godot](https://godotengine.org/) 4.x project. Scene, node, autoload, and validation ops cover everything short of the most niche corners of the engine; the runtime bridge adds screenshots, input simulation, UI discovery, and live GDScript against the running scene tree.
@@ -89,45 +86,9 @@ That's it. No Godot addon, no project modifications.
 
 Add the following to your MCP client config. Works with Claude Code, Claude Desktop, Cursor, or any MCP-compatible client.
 
-**Zero-install via npx (recommended):**
-
-```json
-{
-  "mcpServers": {
-    "godot": {
-      "command": "npx",
-      "args": ["-y", "godot-mcp-runtime"],
-      "env": {
-        "GODOT_PATH": "<path-to-godot-executable>"
-      }
-    }
-  }
-}
-```
-
-**Or install globally:**
+This fork isn't published to npm — build it from source and point your MCP client at the built entrypoint directly:
 
 ```bash
-npm install -g godot-mcp-runtime
-```
-
-```json
-{
-  "mcpServers": {
-    "godot": {
-      "command": "godot-mcp-runtime",
-      "env": {
-        "GODOT_PATH": "<path-to-godot-executable>"
-      }
-    }
-  }
-}
-```
-
-**Or clone from source:**
-
-```bash
-git clone https://github.com/Erodenn/godot-mcp-runtime.git
 cd godot-mcp-runtime
 npm install
 npm run build
@@ -147,8 +108,13 @@ npm run build
 }
 ```
 
+Or run it over HTTP instead of stdio — see [HTTP transport](#http-transport) below.
+
 > [!TIP]
-> **Prefer pnpm?** All three install paths work with pnpm. Substitute `pnpm dlx godot-mcp-runtime` for `npx -y godot-mcp-runtime`, `pnpm add -g godot-mcp-runtime` for the global install, or `pnpm install && pnpm run build` for the source build. pnpm ships stronger defaults against npm supply-chain attacks; see [pnpm's supply chain security guide](https://pnpm.io/supply-chain-security).
+> **Prefer pnpm?** `pnpm install && pnpm run build` works the same way. pnpm ships stronger defaults against npm supply-chain attacks; see [pnpm's supply chain security guide](https://pnpm.io/supply-chain-security).
+
+> [!NOTE]
+> Looking for the original, npm-published project instead of this fork? See [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime), which offers `npx`/global-install options this fork doesn't provide.
 
 If Godot is on your `PATH`, you can omit `GODOT_PATH` entirely. The server will auto-detect it.
 
@@ -255,10 +221,10 @@ Every `run_script` call writes a `.policy.json` sidecar next to the audit-trail 
 
 ## Acknowledgments
 
-Built on the foundation laid by [Coding-Solo/godot-mcp](https://github.com/Coding-Solo/godot-mcp) for headless Godot operations.
+This fork is based on [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling, which itself is built on the foundation laid by [Coding-Solo/godot-mcp](https://github.com/Coding-Solo/godot-mcp) for headless Godot operations.
 
 Developed with [Claude Code](https://claude.ai/code).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) — see [LICENSE](LICENSE) for both the original and fork copyright notices.
