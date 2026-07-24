@@ -13,7 +13,6 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createServer, type Server as HttpServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
 
 import type { GodotServerConfig } from './utils/godot-runner.js';
 import { GodotRunner } from './utils/godot-runner.js';
@@ -60,11 +59,11 @@ Key behaviors:
 - run_project spawns Godot without -d so runtime errors do not pause execution; the \`breakpoint\` keyword in user code is a no-op (no debugger is attached). SCRIPT ERROR output and GDScript backtraces still appear in stderr.`;
 
 /**
- * Build the request-scoped context backed by a live MCP `Server`. Lives here
- * (not in `utils/mcp-context.ts`) so the SDK coupling stays in the bin entry.
+ * Build an elicitor bound to a specific live MCP `Server`. Lives here (not in
+ * `utils/mcp-context.ts`) so the SDK coupling stays in the bin entry.
  */
-function createContextFromServer(server: Server): McpContext {
-  const elicitor: Elicitor = async (request) => {
+function createElicitor(server: Server): Elicitor {
+  return async (request) => {
     // The SDK's elicitInput param type is a strict zod-inferred shape; we
     // build the request with an `object`-shaped requestedSchema that matches
     // the protocol at runtime, so cast to satisfy the narrower TS check.
@@ -76,58 +75,39 @@ function createContextFromServer(server: Server): McpContext {
       ? { action: result.action, content: result.content as Record<string, unknown> }
       : { action: result.action };
   };
-  const strictMode = process.env.GODOT_MCP_STRICT === 'true';
-  // Strict mode mandates explicit confirmation, so it overrides the
-  // disable-elicitation opt-out: when both are set, strict wins and disableElicitation
-  // resolves to false (the startup log surfaces the override).
-  const disableElicitation = process.env.GODOT_MCP_DISABLE_ELICITATION === 'true' && !strictMode;
-  return {
-    elicitor,
-    strictMode,
-    disableElicitation,
-    sessionState: { runProjectConfirmed: new Set<string>() },
-  };
 }
 
 class GodotMcpServer {
-  private server: Server;
   private runner: GodotRunner;
-  private ctx: McpContext;
+  private strictMode: boolean;
+  private disableElicitation: boolean;
+  private sessionState: McpContext['sessionState'];
   private httpServer: HttpServer | undefined;
+  /** Only set in stdio mode, where there's exactly one long-lived Server. */
+  private stdioServer: Server | undefined;
 
   constructor(config?: GodotServerConfig) {
     this.runner = new GodotRunner(config);
 
-    this.server = new Server(
-      {
-        name: 'godot-mcp',
-        version: '3.2.1',
-      },
-      {
-        capabilities: {
-          tools: {},
-        },
-        instructions: serverInstructions,
-      },
-    );
+    this.strictMode = process.env.GODOT_MCP_STRICT === 'true';
+    // Strict mode mandates explicit confirmation, so it overrides the
+    // disable-elicitation opt-out: when both are set, strict wins and disableElicitation
+    // resolves to false (the startup log surfaces the override).
+    this.disableElicitation = process.env.GODOT_MCP_DISABLE_ELICITATION === 'true' && !this.strictMode;
+    this.sessionState = { runProjectConfirmed: new Set<string>() };
 
-    this.ctx = createContextFromServer(this.server);
-    if (this.ctx.strictMode) {
+    if (this.strictMode) {
       console.error('[SERVER] Strict mode enabled (GODOT_MCP_STRICT=true)');
     }
-    if (process.env.GODOT_MCP_DISABLE_ELICITATION === 'true' && this.ctx.strictMode) {
+    if (process.env.GODOT_MCP_DISABLE_ELICITATION === 'true' && this.strictMode) {
       console.error(
         '[SERVER] GODOT_MCP_DISABLE_ELICITATION ignored: strict mode requires explicit confirmation',
       );
-    } else if (this.ctx.disableElicitation) {
+    } else if (this.disableElicitation) {
       console.error(
         '[SERVER] Elicitation disabled (GODOT_MCP_DISABLE_ELICITATION=true); confirmation prompts auto-accepted',
       );
     }
-
-    this.setupToolHandlers();
-
-    this.server.onerror = (error) => console.error('[MCP Error]', error);
 
     process.on('SIGINT', async () => {
       await this.cleanup();
@@ -140,28 +120,61 @@ class GodotMcpServer {
     });
   }
 
-  private async cleanup() {
-    console.error('[SERVER] Cleaning up resources');
-    await this.runner.stopProject();
-    await this.server.close();
-    if (this.httpServer) {
-      await new Promise<void>((resolve) => this.httpServer!.close(() => resolve()));
-    }
-  }
+  /**
+   * Build a fresh MCP `Server` with tool handlers wired up. The server is
+   * cheap to construct — the only state it closes over is `this.runner` and
+   * `this.sessionState`, both of which are shared/persistent across calls.
+   * Stdio mode calls this once; HTTP mode calls it once per request (see
+   * `runHttp`).
+   */
+  private createServer(): Server {
+    const server = new Server(
+      {
+        name: 'godot-mcp',
+        version: '3.2.1',
+      },
+      {
+        capabilities: {
+          tools: {},
+        },
+        instructions: serverInstructions,
+      },
+    );
 
-  private setupToolHandlers() {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    const ctx: McpContext = {
+      elicitor: createElicitor(server),
+      strictMode: this.strictMode,
+      disableElicitation: this.disableElicitation,
+      sessionState: this.sessionState,
+    };
+
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: allToolDefinitions,
     }));
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const toolName = request.params.name;
       const args = request.params.arguments || {};
 
       console.error(`[SERVER] Handling tool request: ${toolName}`);
 
-      return await dispatchToolCall(this.runner, toolName, args, this.ctx);
+      return await dispatchToolCall(this.runner, toolName, args, ctx);
     });
+
+    server.onerror = (error) => console.error('[MCP Error]', error);
+
+    return server;
+  }
+
+  private async cleanup() {
+    console.error('[SERVER] Cleaning up resources');
+    await this.runner.stopProject();
+    if (this.stdioServer) {
+      await this.stdioServer.close();
+    }
+    if (this.httpServer) {
+      await new Promise<void>((resolve) => this.httpServer!.close(() => resolve()));
+    }
   }
 
   async run() {
@@ -181,8 +194,9 @@ class GodotMcpServer {
       if (transportMode === 'http') {
         await this.runHttp();
       } else {
+        this.stdioServer = this.createServer();
         const transport = new StdioServerTransport();
-        await this.server.connect(transport);
+        await this.stdioServer.connect(transport);
         console.error('Godot MCP server running on stdio');
       }
     } catch (error: unknown) {
@@ -192,11 +206,23 @@ class GodotMcpServer {
   }
 
   /**
-   * Runs the server over Streamable HTTP instead of stdio. One transport
-   * instance is shared across all requests — this server is designed for a
-   * single connected client at a time (mirrors the single-process-per-Godot-
-   * project model that GodotRunner already assumes), so per-session transport
-   * pooling would add complexity with no real benefit here.
+   * Runs the server over Streamable HTTP instead of stdio. Unlike stdio,
+   * this process stays up across many independent client connections over
+   * its lifetime (a new Claude Code session, a reconnect after a network
+   * blip, etc.), and each one performs its own MCP `initialize` handshake.
+   * A `Server`/`StreamableHTTPServerTransport` pair only tolerates one
+   * `initialize` for its whole lifetime — a previous version of this method
+   * shared a single pair for the entire process, so the second client ever
+   * to connect (or the first client reconnecting) failed with "Server
+   * already initialized".
+   *
+   * The fix is the SDK's documented stateless pattern: build a brand new
+   * `Server` + transport per HTTP request (`sessionIdGenerator: undefined`),
+   * torn down when the response closes. This is safe here because the only
+   * state that needs to survive between requests — the running Godot
+   * process in `this.runner` and the run_project confirmation set in
+   * `this.sessionState` — already lives on this class, not on the MCP
+   * `Server` object itself.
    */
   private async runHttp() {
     const host = process.env.GODOT_MCP_HTTP_HOST || '127.0.0.1';
@@ -209,17 +235,6 @@ class GodotMcpServer {
           'unauthenticated requests from anything that can reach it on the network.',
       );
     }
-
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-    // StreamableHTTPServerTransport's onclose/onerror/onmessage setters accept
-    // `| undefined` (matching the base Transport class), but the `Transport`
-    // interface declares them as plain optional properties. Under
-    // exactOptionalPropertyTypes that's a real mismatch upstream in the SDK's
-    // own types, not something we can satisfy structurally — same rationale
-    // as the elicitInput cast above.
-    await this.server.connect(transport as unknown as Parameters<typeof this.server.connect>[0]);
 
     const httpServer = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
@@ -244,12 +259,35 @@ class GodotMcpServer {
         }
       }
 
-      transport.handleRequest(req, res).catch((error: unknown) => {
-        console.error('[SERVER] Error handling HTTP request:', getErrorMessage(error));
-        if (!res.headersSent) {
-          res.writeHead(500).end('Internal Server Error');
-        }
+      const server = this.createServer();
+      // No sessionIdGenerator: stateless mode (see runHttp's doc comment).
+      // Passing `sessionIdGenerator: undefined` explicitly — as the SDK's own
+      // usage example shows — trips exactOptionalPropertyTypes, since the
+      // option is typed `?: () => string` without `| undefined`. Omitting the
+      // key entirely reads as `undefined` at runtime just the same (the SDK
+      // does a plain property read) and satisfies the type checker.
+      const transport = new StreamableHTTPServerTransport({});
+
+      res.on('close', () => {
+        transport.close().catch(() => {});
+        server.close().catch(() => {});
       });
+
+      // StreamableHTTPServerTransport's onclose/onerror/onmessage setters accept
+      // `| undefined` (matching the base Transport class), but the `Transport`
+      // interface declares them as plain optional properties. Under
+      // exactOptionalPropertyTypes that's a real mismatch upstream in the SDK's
+      // own types, not something we can satisfy structurally — same rationale
+      // as the elicitInput cast above.
+      server
+        .connect(transport as unknown as Parameters<typeof server.connect>[0])
+        .then(() => transport.handleRequest(req, res))
+        .catch((error: unknown) => {
+          console.error('[SERVER] Error handling HTTP request:', getErrorMessage(error));
+          if (!res.headersSent) {
+            res.writeHead(500).end('Internal Server Error');
+          }
+        });
     });
 
     await new Promise<void>((resolve, reject) => {
