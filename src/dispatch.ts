@@ -29,6 +29,8 @@ import {
   handleSimulateInput,
   handleGetUiElements,
   handleRunScript,
+  handleStepPhysicsFrames,
+  handleGetRuntimeValue,
 } from './tools/runtime-tools.js';
 
 import {
@@ -45,6 +47,7 @@ import {
   handleSearchProject,
   handleGetSceneDependencies,
   handleGetProjectSettings,
+  handleGetClassDoc,
 } from './tools/project-tools.js';
 
 import {
@@ -94,6 +97,8 @@ export const toolDispatch = {
   simulate_input: handleSimulateInput,
   get_ui_elements: handleGetUiElements,
   run_script: handleRunScript,
+  step_physics_frames: handleStepPhysicsFrames,
+  get_runtime_value: handleGetRuntimeValue,
   list_autoloads: (_runner, args) => handleListAutoloads(args),
   add_autoload: (_runner, args) => handleAddAutoload(args),
   remove_autoload: (_runner, args) => handleRemoveAutoload(args),
@@ -102,6 +107,7 @@ export const toolDispatch = {
   search_project: (_runner, args) => handleSearchProject(args),
   get_scene_dependencies: (_runner, args) => handleGetSceneDependencies(args),
   get_project_settings: (_runner, args) => handleGetProjectSettings(args),
+  get_class_doc: handleGetClassDoc,
 
   // Scene tools
   create_scene: handleCreateScene,

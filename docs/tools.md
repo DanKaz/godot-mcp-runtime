@@ -19,12 +19,14 @@ The full MCP tool reference for Godot MCP Runtime. This file always reflects `ma
 
 Both `run_project` and `attach_project` wait for the bridge before returning success, so runtime tools are usable immediately after the call returns. `attach_project` waits up to 15 s for the externally launched Godot process to come up. If you (the agent) are launching Godot yourself, kick the launch off in parallel with `attach_project` so the wait absorbs Godot's startup — don't sequentialize. If a human is launching Godot and they don't make it inside the window, retry `attach_project` (`bridge.inject` is idempotent). Both `run_project` and `attach_project` auto-select a free bridge port when `bridgePort` is omitted; pass `bridgePort` to pin a specific port.
 
-| Tool              | Description                                                                                                                             |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `take_screenshot` | Capture a PNG; defaults to a 960x540 inline preview. Use `responseMode: "full"` for pixel-perfect, `"path_only"` for path metadata only |
-| `simulate_input`  | Send batched input: key, mouse_button, mouse_motion, click_element, action, wait                                                        |
-| `get_ui_elements` | Get all visible Control nodes with positions, types, and text                                                                           |
-| `run_script`      | Execute arbitrary GDScript at runtime with full SceneTree access                                                                        |
+| Tool                   | Description                                                                                                                              |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `take_screenshot`      | Capture a PNG; defaults to a 960x540 inline preview. Use `responseMode: "full"` for pixel-perfect, `"path_only"` for path metadata only  |
+| `simulate_input`       | Send batched input: key, mouse_button, mouse_motion, click_element, action, wait. `action` dispatches a real `InputEventAction`           |
+| `get_ui_elements`      | Get all visible Control nodes with positions, types, and text                                                                            |
+| `run_script`           | Execute arbitrary GDScript at runtime with full SceneTree access                                                                         |
+| `step_physics_frames`  | Advance the live physics clock by N frames (default 1, max 3600) before returning                                                        |
+| `get_runtime_value`    | Read one property or call one method on a node in the *live* tree — the runtime counterpart to `get_node_properties`                    |
 
 `take_screenshot` defaults to `responseMode: "preview"` — the full PNG is saved to `.mcp/screenshots/` and a 960x540-bounded preview is returned inline. Use `"full"` for pixel-level inspection or `"path_only"` to skip the inline image.
 
@@ -48,8 +50,8 @@ All mutation operations save automatically. Property and delete tools take alway
 | Tool                  | Description                                                               |
 | --------------------- | ------------------------------------------------------------------------- |
 | `get_scene_tree`      | Get the full scene tree hierarchy (use `maxDepth: 1` for shallow listing) |
-| `get_node_properties` | Read properties from one or more nodes (always-array `nodes`)             |
-| `set_node_properties` | Set properties on one or more nodes (always-array `updates`)              |
+| `get_node_properties` | Read properties from one or more nodes (always-array `nodes`). Per-node `includeGlobal` adds composed global position/rotation/scale; `includeMeshBounds` adds the mesh's local (and, combined with `includeGlobal`, world-space) AABB |
+| `set_node_properties` | Set properties on one or more nodes (always-array `updates`). Accepts `{"__type": "NodePath", "value": "..."}` to set `NodePath`/Node-reference exports |
 | `attach_script`       | Attach a GDScript to a node                                               |
 | `duplicate_node`      | Duplicate a node within the scene                                         |
 | `delete_nodes`        | Remove one or more nodes from the scene (always-array `nodePaths`)        |
@@ -85,6 +87,12 @@ These tools edit `project.godot` directly or read the filesystem. Safe to use ev
 | `get_project_files`      | Get the project file tree with types and extensions                  |
 | `search_project`         | Search for a string across project source files                      |
 | `get_scene_dependencies` | List all resources a scene depends on                                |
+
+## Class Reflection (headless)
+
+| Tool            | Description                                                                                                                    |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `get_class_doc` | Reflect a class's parent, methods, properties, signals, and constants via `ClassDB`. `includeInherited` (default `false`) toggles whether inherited members are included |
 
 ## Validation: `validate`
 

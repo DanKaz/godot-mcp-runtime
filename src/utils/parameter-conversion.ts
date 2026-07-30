@@ -32,6 +32,10 @@ const parameterMappings = {
   case_sensitive: 'caseSensitive',
   file_types: 'fileTypes',
   max_results: 'maxResults',
+  include_global: 'includeGlobal',
+  include_mesh_bounds: 'includeMeshBounds',
+  class_name: 'className',
+  include_inherited: 'includeInherited',
 } as const satisfies Record<string, string>;
 
 type ForwardMap = typeof parameterMappings;
