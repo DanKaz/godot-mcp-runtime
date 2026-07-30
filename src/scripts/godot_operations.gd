@@ -327,11 +327,14 @@ func _apply_add_node(scene_root: Node, op: Dictionary) -> Dictionary:
 	if not new_node:
 		return {"ok": false, "error": "Failed to instantiate node of type: " + op.node_type}
 	new_node.name = op.node_name
-	if op.has("properties"):
-		for property in op.properties:
-			new_node.set(property, _coerce_property_value(op.properties[property]))
+	# Parent before applying properties (not after, as before) so a NodePath
+	# property value can resolve siblings/ancestors outside new_node's own
+	# (empty, at this point) subtree — see _coerce_property_value.
 	parent.add_child(new_node)
 	new_node.owner = scene_root
+	if op.has("properties"):
+		for property in op.properties:
+			new_node.set(property, _coerce_property_value(op.properties[property], new_node, property))
 	return {"ok": true, "error": ""}
 
 # Apply a load_sprite mutation without saving. Shared by standalone load_sprite
@@ -541,7 +544,7 @@ func set_node_properties(params: Dictionary) -> void:
 		elif not (update.property in node):
 			result["error"] = "Property '%s' does not exist on node of type '%s'" % [update.property, node.get_class()]
 		else:
-			node.set(update.property, _coerce_property_value(update.value))
+			node.set(update.property, _coerce_property_value(update.value, node, update.property))
 			result["success"] = true
 			any_set = true
 		results.append(result)
@@ -596,12 +599,10 @@ func get_node_properties(params: Dictionary) -> void:
 
 	print(JSON.stringify({"results": results}))
 
-# Composes a Node3D/Node2D's global transform by walking its parent chain. This
-# works even though headless ops never add the loaded scene to the live
-# SceneTree (see load_scene_instance) — Node3D/Node2D transform composition
-# depends only on Node parent/child links, not tree membership. Returns null
-# for non-spatial node types (Node, Control, etc.), which have no global
-# transform to report.
+# Reports a Node3D/Node2D's global transform, computed via _compute_global_transform_*
+# below rather than the built-in global_transform/global_position family (see
+# that function's comment for why). Returns null for non-spatial node types
+# (Node, Control, etc.), which have no global transform to report.
 #
 # This exists because local per-node scale/rotation (what the rest of
 # get_node_properties already returns) doesn't tell you the *effective*
@@ -611,8 +612,7 @@ func get_node_properties(params: Dictionary) -> void:
 # identical to that same child under an unscaled parent.
 func _collect_global_transform(node: Node):
 	if node is Node3D:
-		var n3: Node3D = node
-		var gt := n3.global_transform
+		var gt := _compute_global_transform_3d(node)
 		var euler := gt.basis.get_euler()
 		var scale := gt.basis.get_scale()
 		return {
@@ -621,13 +621,40 @@ func _collect_global_transform(node: Node):
 			"scale": {"x": scale.x, "y": scale.y, "z": scale.z},
 		}
 	elif node is Node2D:
-		var n2: Node2D = node
+		var gt2 := _compute_global_transform_2d(node)
 		return {
-			"position": {"x": n2.global_position.x, "y": n2.global_position.y},
-			"rotation": n2.global_rotation,
-			"scale": {"x": n2.global_scale.x, "y": n2.global_scale.y},
+			"position": {"x": gt2.origin.x, "y": gt2.origin.y},
+			"rotation": gt2.get_rotation(),
+			"scale": {"x": gt2.get_scale().x, "y": gt2.get_scale().y},
 		}
 	return null
+
+# Node3D.global_transform (and Node2D's global_position/global_rotation/global_scale)
+# only compute correctly once a node has actually entered a live SceneTree — the
+# lazy cache behind them is never populated for a scene that's merely
+# instantiate()'d, which is exactly what load_scene_instance() does for every
+# headless op. Confirmed empirically: a query against a real scene returned
+# global == identity for a node with a very much non-identity local transform.
+# Node.get_parent() and Node3D/Node2D's own local `transform` ARE valid with no
+# tree membership at all, so compose the chain by hand instead of trusting the
+# built-in global_transform/global_position family here.
+func _compute_global_transform_3d(node: Node3D) -> Transform3D:
+	var xform: Transform3D = node.transform
+	var current: Node = node.get_parent()
+	while current != null:
+		if current is Node3D:
+			xform = (current as Node3D).transform * xform
+		current = current.get_parent()
+	return xform
+
+func _compute_global_transform_2d(node: Node2D) -> Transform2D:
+	var xform: Transform2D = node.transform
+	var current: Node = node.get_parent()
+	while current != null:
+		if current is Node2D:
+			xform = (current as Node2D).transform * xform
+		current = current.get_parent()
+	return xform
 
 # Returns a MeshInstance3D's mesh AABB in local (unscaled geometry) space and,
 # when include_global is set, that same AABB carried through the node's global
@@ -650,7 +677,7 @@ func _collect_mesh_bounds(node: Node, include_global: bool):
 		}
 	}
 	if include_global:
-		var global_aabb: AABB = mesh_instance.global_transform * local_aabb
+		var global_aabb: AABB = _compute_global_transform_3d(mesh_instance) * local_aabb
 		result["globalAabb"] = {
 			"position": {"x": global_aabb.position.x, "y": global_aabb.position.y, "z": global_aabb.position.z},
 			"size": {"x": global_aabb.size.x, "y": global_aabb.size.y, "z": global_aabb.size.z},
@@ -1019,17 +1046,36 @@ func _type_name_from_prop(prop: Dictionary) -> String:
 # ============================================
 
 # Helper: coerce a JSON-parsed value to a GDScript type (Vector2, Vector3, Color,
-# NodePath). NodePath (and other non-Vector/Color Object-ish types) has no natural
-# JSON shape, so it uses an explicit discriminator: {"__type": "NodePath", "value": "..."}.
-# This is the one case set_node_properties' own docs used to say "use run_script"
-# for — run_script only mutates a live instance, though, so it could never actually
-# persist a NodePath/Node-reference export (e.g. `@export var target: Node3D`) back
-# into the .tscn file. Routing it through the same coercion path set_node_properties
-# already uses closes that gap.
-func _coerce_property_value(value):
+# NodePath/Node-reference). NodePath (and other non-Vector/Color Object-ish types)
+# has no natural JSON shape, so it uses an explicit discriminator:
+# {"__type": "NodePath", "value": "..."}. This is the one case set_node_properties'
+# own docs used to say "use run_script" for — run_script only mutates a live
+# instance, though, so it could never actually persist a NodePath/Node-reference
+# export (e.g. `@export var target: Node3D`) back into the .tscn file.
+#
+# `node` and `prop_name` are optional context needed ONLY for the NodePath case:
+# a property declared as a Node-reference type (Node3D, etc., i.e. what
+# `@export var target: Node3D` compiles to) silently rejects a raw NodePath
+# value — Object.set() no-ops when the value's type doesn't match the
+# property's declared type, so the assignment never reaches the saved scene at
+# all (confirmed empirically: no `target =` line, no `node_paths=` header entry).
+# Godot's own scene packer only emits that node_paths header + NodePath literal
+# when the property actually HOLDS a live Node found within the same scene
+# graph at pack time, so resolve the path to a real node via
+# node.get_node_or_null() (ordinary relative Node resolution, which works
+# without live SceneTree membership, unlike global_transform — see
+# _compute_global_transform_3d) and assign that instead. A property declared
+# as NodePath itself (e.g. `@export var target_path: NodePath`, resolved
+# manually via get_node() in code) gets the literal path, unchanged.
+func _coerce_property_value(value, node: Node = null, prop_name: String = ""):
 	if typeof(value) == TYPE_DICTIONARY:
 		if value.has("__type") and value.__type == "NodePath" and value.has("value"):
-			return NodePath(value.value)
+			var path := NodePath(value.value)
+			if node != null and prop_name != "":
+				for prop in node.get_property_list():
+					if prop.name == prop_name and prop.type == TYPE_OBJECT:
+						return node.get_node_or_null(path)
+			return path
 		if value.has("x") and value.has("y"):
 			if value.has("z"):
 				return Vector3(value.x, value.y, value.z)
