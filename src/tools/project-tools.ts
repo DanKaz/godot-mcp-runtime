@@ -17,6 +17,7 @@ import {
 } from '../utils/arg-parsing.js';
 import { ok, err } from '../utils/result.js';
 import { logDebug } from '../utils/logger.js';
+import { executeSceneOp } from '../utils/headless-op.js';
 
 function fileExtension(name: string): string {
   const dotIdx = name.lastIndexOf('.');
@@ -175,6 +176,65 @@ export const projectToolDefinitions = [
         },
       },
       required: ['projectPath'],
+    },
+  },
+  {
+    name: 'get_class_doc',
+    description:
+      'Reflect a Godot engine (or project global) class via ClassDB: its parent class, methods, properties, signals, and integer constants. Use to confirm whether a class actually has a method/property/signal you\'re about to rely on (e.g. "does VehicleWheel3D have is_in_contact()") instead of discovering it empirically through run_project + run_script trial and error. Runs headless — no running project required. includeInherited defaults to false (this class\'s own members only, since e.g. Node3D\'s full inherited surface down through Object is hundreds of members); pass true for the full flattened list. Doc comments (the editor Help panel prose) are not available outside the editor process — this returns signatures only. Returns: { className, inherits, isInstantiable, methods: [{name, args, returnType}], properties: [{name, type}], signals: [{name, args}], constants: {name: value} }. Errors if className is not a registered class.',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Path to the Godot project directory' },
+        className: {
+          type: 'string',
+          description: 'Godot class name to reflect (e.g. "VehicleWheel3D", "RigidBody3D")',
+        },
+        includeInherited: {
+          type: 'boolean',
+          description:
+            "Include members inherited from parent classes, not just this class's own (default: false)",
+        },
+      },
+      required: ['projectPath', 'className'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        className: { type: 'string' },
+        inherits: { type: 'string' },
+        isInstantiable: { type: 'boolean' },
+        methods: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              args: { type: 'array', items: { type: 'string' } },
+              returnType: { type: 'string' },
+            },
+          },
+        },
+        properties: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { name: { type: 'string' }, type: { type: 'string' } },
+          },
+        },
+        signals: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              args: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+        constants: { type: 'object' },
+      },
     },
   },
 ] as const satisfies readonly ToolDefinition[];
@@ -650,4 +710,33 @@ export async function handleGetProjectSettings(args: OperationParams): Promise<H
       ]),
     );
   }
+}
+
+export async function handleGetClassDoc(
+  runner: GodotRunner,
+  args: OperationParams,
+): Promise<HandlerResult> {
+  args = normalizeParameters(args);
+  const parsed = parseProjectArgs(args);
+  if (!parsed.ok) return parsed;
+
+  const className = requireString(args, 'className');
+  if (!className.ok) return className;
+
+  const includeInherited = optionalBoolean(args, 'includeInherited');
+  if (!includeInherited.ok) return includeInherited;
+
+  const params: OperationParams = { className: className.value };
+  if (includeInherited.value !== undefined) params.includeInherited = includeInherited.value;
+
+  return executeSceneOp(
+    runner,
+    'get_class_doc',
+    params,
+    parsed.value.projectPath,
+    'Failed to get class doc',
+    ['Check that className is a valid registered Godot class (e.g. "VehicleWheel3D")'],
+    undefined,
+    { parseStdoutAsJson: true },
+  );
 }

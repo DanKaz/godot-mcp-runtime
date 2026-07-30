@@ -8,6 +8,7 @@ import {
   handleGetProjectSettings,
   handleGetProjectInfo,
   handleListProjects,
+  handleGetClassDoc,
 } from '../../../src/tools/project-tools.js';
 import { createFakeRunner } from '../../helpers/fake-runner.js';
 import { hasError, expectErrorMatching, unwrap } from '../../helpers/assertions.js';
@@ -392,5 +393,70 @@ describe('handleListProjects', () => {
     const text = unwrap(result).content[0].text;
     expect(text).toContain('.dot-project');
     expect(text).not.toContain('.git');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleGetClassDoc
+// ---------------------------------------------------------------------------
+
+describe('handleGetClassDoc', () => {
+  it('rejects missing projectPath', async () => {
+    const fake = createFakeRunner();
+    const result = await handleGetClassDoc(fake.asRunner, { className: 'RigidBody3D' });
+    expectErrorMatching(result, /projectPath/i);
+  });
+
+  it('rejects missing className', async () => {
+    const fake = createFakeRunner();
+    const result = await handleGetClassDoc(fake.asRunner, {
+      projectPath: fixtureProjectPath,
+    });
+    expectErrorMatching(result, /className/i);
+  });
+
+  it('calls the get_class_doc operation and returns its parsed result', async () => {
+    const fake = createFakeRunner({
+      stdout: JSON.stringify({
+        className: 'VehicleWheel3D',
+        inherits: 'Node3D',
+        isInstantiable: true,
+        methods: [{ name: 'is_in_contact', args: [], returnType: 'bool' }],
+        properties: [],
+        signals: [],
+        constants: {},
+      }),
+    });
+    const result = await handleGetClassDoc(fake.asRunner, {
+      projectPath: fixtureProjectPath,
+      className: 'VehicleWheel3D',
+      includeInherited: true,
+    });
+    expect(hasError(result)).toBe(false);
+    // `calls` records the operation name the handler dispatched, not the
+    // wire-level snake_case params — that conversion happens inside the real
+    // GodotRunner.executeOperation, which this fake stands in for entirely.
+    expect(fake.calls[0]?.operation).toBe('get_class_doc');
+    const parsed = parseText<{ className: string; methods: Array<{ name: string }> }>(result);
+    expect(parsed.className).toBe('VehicleWheel3D');
+    expect(parsed.methods[0]?.name).toBe('is_in_contact');
+  });
+
+  it('does not require includeInherited', async () => {
+    const fake = createFakeRunner({ stdout: JSON.stringify({ className: 'Node3D' }) });
+    const result = await handleGetClassDoc(fake.asRunner, {
+      projectPath: fixtureProjectPath,
+      className: 'Node3D',
+    });
+    expect(hasError(result)).toBe(false);
+  });
+
+  it('treats empty Godot output as a failed operation', async () => {
+    const fake = createFakeRunner({ stdout: '' });
+    const result = await handleGetClassDoc(fake.asRunner, {
+      projectPath: fixtureProjectPath,
+      className: 'NotARealClass',
+    });
+    expect(hasError(result)).toBe(true);
   });
 });

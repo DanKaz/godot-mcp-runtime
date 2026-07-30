@@ -66,7 +66,7 @@ export const nodeToolDefinitions = [
   {
     name: 'set_node_properties',
     description:
-      'Set one or more node properties on a scene in a single Godot process. Always-array: pass a single-element updates array for one-off edits. Vector2 ({x,y}), Vector3 ({x,y,z}), and Color ({r,g,b,a}) auto-convert; primitives pass through. For other complex GDScript types (Resource, NodePath, etc.), use run_script. abortOnError stops on first failure (default false continues). Saves once at the end. Returns: results[] with one entry per update in input order (success or error).',
+      'Set one or more node properties on a scene in a single Godot process. Always-array: pass a single-element updates array for one-off edits. Vector2 ({x,y}), Vector3 ({x,y,z}), and Color ({r,g,b,a}) auto-convert; primitives pass through. NodePath / exported Node-reference properties (e.g. `@export var target: Node3D`) auto-convert too — pass {"__type": "NodePath", "value": "../Player"}; run_script cannot persist these since it only mutates a live instance, not the saved scene file. For other complex GDScript types (Resource, etc.), use run_script. abortOnError stops on first failure (default false continues). Saves once at the end. Returns: results[] with one entry per update in input order (success or error).',
     annotations: { idempotentHint: true },
     inputSchema: {
       type: 'object',
@@ -121,7 +121,7 @@ export const nodeToolDefinitions = [
   {
     name: 'get_node_properties',
     description:
-      "Read one or more nodes' current property values from a scene file in a single Godot process. Always-array: pass a single-element nodes array for one-off reads. Per-node changedOnly:true filters out properties matching class defaults (useful for compact diffs). Returns: { results: [{ nodePath, nodeType, properties?, error? }] }; failed reads include error and omit properties.",
+      "Read one or more nodes' current property values from a scene file in a single Godot process. Always-array: pass a single-element nodes array for one-off reads. Per-node changedOnly:true filters out properties matching class defaults (useful for compact diffs). Per-node includeGlobal:true adds a `global` field with the node's composed global position/rotation/scale (walking the full parent chain) — the local `properties` alone can't tell an intentionally-small child apart from one that inherited an unexpected scale/rotation from an ancestor, which otherwise requires run_project + run_script just to call global_transform. Per-node includeMeshBounds:true (MeshInstance3D only) adds a `meshBounds` field with the mesh's local AABB (and, combined with includeGlobal, its global-space AABB too) — answers 'how big does this actually render' without needing a running project to call mesh.get_aabb(). Returns: { results: [{ nodePath, nodeType, properties?, global?, meshBounds?, error? }] }; failed reads include error and omit the rest.",
     annotations: { readOnlyHint: true },
     inputSchema: {
       type: 'object',
@@ -141,6 +141,16 @@ export const nodeToolDefinitions = [
               changedOnly: {
                 type: 'boolean',
                 description: 'Only return properties differing from defaults (default: false)',
+              },
+              includeGlobal: {
+                type: 'boolean',
+                description:
+                  "Add a `global` field with the node's composed global position/rotation/scale, walking the full parent chain (Node3D/Node2D only; ignored otherwise). Default: false.",
+              },
+              includeMeshBounds: {
+                type: 'boolean',
+                description:
+                  'Add a `meshBounds` field with the local mesh AABB (MeshInstance3D only; ignored otherwise, and if the mesh is unset). Combine with includeGlobal to also get the AABB in global/world space. Default: false.',
               },
             },
             required: ['nodePath'],

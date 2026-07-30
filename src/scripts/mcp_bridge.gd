@@ -33,6 +33,21 @@ var _shutting_down: bool = false  # One-shot: set true in shutdown(); never rese
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
+
+	# One-shot headless operations (validate, get_node_properties, add_node, etc.)
+	# run this same project via `godot --headless --script godot_operations.gd ...`.
+	# Autoloads still boot in that mode (see CLAUDE.md's "headless ops initialize
+	# ALL autoloads" caveat), so without this early-out, every headless op spawned
+	# while a live run_project/attach_project session is active would ALSO try to
+	# bind this bridge's baked-in port — colliding with the already-listening live
+	# session and surfacing a spurious "McpBridge: Failed to listen on port ..."
+	# stderr line that tools like `validate` could mistake for a real script error.
+	# A one-shot process has no live MCP client waiting on this bridge anyway, so
+	# there is nothing to lose by skipping the listener entirely here.
+	if "--script" in OS.get_cmdline_args():
+		print("McpBridge: Skipping bridge startup — running as a one-shot --script headless operation, not a live session")
+		return
+
 	session_token = OS.get_environment("MCP_SESSION_TOKEN")
 	if session_token == "":
 		session_token = SESSION_TOKEN_BAKED
@@ -169,6 +184,10 @@ func _dispatch_command(peer: PeerState, data: String) -> void:
 			_handle_get_ui_elements(peer, payload)
 		"run_script":
 			await _handle_run_script(peer, payload)
+		"step_physics":
+			await _handle_step_physics(peer, payload)
+		"get_runtime_value":
+			_handle_get_runtime_value(peer, payload)
 		"screenshot":
 			await _handle_screenshot(peer, payload)
 		"shutdown":
@@ -385,13 +404,24 @@ func _inject_action(action: Dictionary) -> String:
 	if action_name == "":
 		return "action name is required"
 
+	if not InputMap.has_action(action_name):
+		return "unrecognized input action: '%s' (check Project Settings > Input Map)" % action_name
+
 	var pressed = action.get("pressed", true)
 	var strength = action.get("strength", 1.0)
 
-	if pressed:
-		Input.action_press(action_name, strength)
-	else:
-		Input.action_release(action_name)
+	# Input.action_press()/action_release() only set Input's internal "is this
+	# action pressed" state — they do NOT dispatch an InputEvent, so a node's
+	# _input()/_unhandled_input() never sees them (Input.get_axis/is_action_pressed
+	# polling still works, which is why this looked functional in isolation).
+	# Building a real InputEventAction and routing it through parse_input_event
+	# makes this behave exactly like a genuine key/button press for any code that
+	# reacts to input events rather than polling action state every frame.
+	var event := InputEventAction.new()
+	event.action = action_name
+	event.pressed = pressed
+	event.strength = strength
+	Input.parse_input_event(event)
 	return ""
 
 func _inject_click_element(action: Dictionary) -> String:
@@ -508,6 +538,112 @@ func _find_control_by_identifier(identifier: String) -> Control:
 		for child in current.get_children():
 			queue.append(child)
 	return null
+
+# --- Physics Stepping ---
+
+const MAX_STEP_PHYSICS_FRAMES := 3600  # 60s at 60fps — call again for longer waits
+
+# Advances the live physics clock by N frames before responding. Replaces the
+# `for i in range(N): await scene_tree.physics_frame` boilerplate that every
+# run_script call otherwise has to re-implement just to let a fired impulse,
+# a wheel raycast, or a collision settle before reading state back out.
+func _handle_step_physics(peer: PeerState, payload: Dictionary) -> void:
+	var frames = payload.get("frames", 1)
+	if typeof(frames) != TYPE_FLOAT and typeof(frames) != TYPE_INT:
+		_send_response(peer, {"error": "frames must be a number"})
+		return
+	var count: int = int(frames)
+	if count < 1:
+		_send_response(peer, {"error": "frames must be >= 1"})
+		return
+	if count > MAX_STEP_PHYSICS_FRAMES:
+		_send_response(peer, {"error": "frames must be <= %d; call step_physics again for longer waits" % MAX_STEP_PHYSICS_FRAMES})
+		return
+	for i in range(count):
+		await get_tree().physics_frame
+	_send_response(peer, {"success": true, "framesStepped": count})
+
+# --- Runtime Value Access ---
+
+# Resolves a node path the same way godot_operations.gd's find_node_by_path
+# does for scene files: absolute paths (leading "/") go through the actual
+# tree root; anything else is scene-relative and tolerates an optional
+# "root/" or literal scene-root-name prefix. Keeping this convention
+# identical across the headless and live-runtime tools means a nodePath
+# copied from get_scene_tree/get_node_properties works unchanged here.
+func _resolve_runtime_node(node_path: String) -> Node:
+	if node_path.begins_with("/"):
+		return get_tree().root.get_node_or_null(NodePath(node_path))
+
+	var scene_root := get_tree().current_scene
+	if scene_root == null:
+		return null
+	if node_path == "" or node_path == "." or node_path == "root" or node_path == String(scene_root.name):
+		return scene_root
+
+	var path := node_path
+	var first_slash := path.find("/")
+	if first_slash != -1:
+		var first_segment := path.substr(0, first_slash)
+		if first_segment == "root" or first_segment == String(scene_root.name):
+			path = path.substr(first_slash + 1)
+	if path.is_empty():
+		return scene_root
+	return scene_root.get_node_or_null(path)
+
+# Mirrors godot_operations.gd's _coerce_property_value for the same
+# {x,y[,z]} / {r,g,b[,a]} dict shorthand, so Vector2/Vector3/Color method
+# arguments auto-convert here exactly as they do for set_node_properties.
+# Kept as a local copy rather than a shared import — both bridge scripts are
+# designed to run standalone (see the PORT comment at the top of this file).
+func _coerce_bridge_value(value: Variant) -> Variant:
+	if typeof(value) == TYPE_DICTIONARY:
+		if value.has("x") and value.has("y"):
+			if value.has("z"):
+				return Vector3(value.x, value.y, value.z)
+			return Vector2(value.x, value.y)
+		elif value.has("r") and value.has("g") and value.has("b"):
+			var a = value.a if value.has("a") else 1.0
+			return Color(value.r, value.g, value.b, a)
+	return value
+
+# Reads one property or calls one method against a node in the *live* running
+# tree — the runtime counterpart to get_node_properties (which only ever sees
+# a scene's authored/default state). Avoids spinning up a full run_script
+# RefCounted/execute() boilerplate just to read a single value like
+# `wheel.is_in_contact()` or `tank.linear_velocity` mid-test.
+func _handle_get_runtime_value(peer: PeerState, payload: Dictionary) -> void:
+	var node_path: String = payload.get("node_path", "")
+	if node_path == "":
+		_send_response(peer, {"error": "node_path is required"})
+		return
+
+	var node := _resolve_runtime_node(node_path)
+	if node == null:
+		_send_response(peer, {"error": "Node not found: %s" % node_path})
+		return
+
+	var method: String = payload.get("method", "")
+	if method != "":
+		if not node.has_method(method):
+			_send_response(peer, {"error": "Method '%s' does not exist on node of type '%s'" % [method, node.get_class()]})
+			return
+		var raw_args: Array = payload.get("args", [])
+		var call_args: Array = []
+		for a in raw_args:
+			call_args.append(_coerce_bridge_value(a))
+		var result = node.callv(method, call_args)
+		_send_response(peer, {"success": true, "result": _serialize_value(result)})
+		return
+
+	var property: String = payload.get("property", "")
+	if property == "":
+		_send_response(peer, {"error": "Provide either 'property' or 'method'"})
+		return
+	if not (property in node):
+		_send_response(peer, {"error": "Property '%s' does not exist on node of type '%s'" % [property, node.get_class()]})
+		return
+	_send_response(peer, {"success": true, "result": _serialize_value(node.get(property))})
 
 # --- Script Execution ---
 

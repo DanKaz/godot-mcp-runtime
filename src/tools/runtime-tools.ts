@@ -436,6 +436,69 @@ export const runtimeToolDefinitions = [
       },
     },
   },
+  {
+    name: 'step_physics_frames',
+    description:
+      'Advance the live project\'s physics clock by N frames before returning. Replaces the `for i in range(N): await scene_tree.physics_frame` loop every run_script call otherwise has to reimplement just to let a fired impulse, a wheel raycast, or a collision settle before reading state back out. Requires an active runtime session (run_project or attach_project). Returns: { success, framesStepped }. Errors if frames is not a positive integer, or exceeds 3600 (60s at 60fps) — call again for a longer wait.',
+    annotations: { destructiveHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        frames: {
+          type: 'number',
+          description: 'Number of physics frames (ticks) to advance (default: 1, max: 3600)',
+        },
+      },
+      required: [],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        framesStepped: { type: 'number' },
+        warnings: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
+  {
+    name: 'get_runtime_value',
+    description:
+      'Read one property or call one method against a node in the *live* running scene tree — the runtime counterpart to get_node_properties (which only ever sees a scene\'s authored/default state, not what physics or gameplay code has changed since). Avoids writing a full run_script `extends RefCounted` / `func execute(scene_tree)` script just to read a single value like `wheel.is_in_contact()` or `tank.linear_velocity` mid-test. nodePath resolves the same way as get_scene_tree/get_node_properties — scene-relative, tolerating an optional "root/" or scene-root-name prefix — or an absolute "/root/..." path for nodes outside the main scene. Provide exactly one of property or method. Method args auto-convert Vector2 ({x,y}) / Vector3 ({x,y,z}) / Color ({r,g,b,a}) the same way set_node_properties does; the call is synchronous, so an async method returns its in-progress coroutine object, not its eventually-awaited result — use run_script for that case. Requires an active runtime session. Returns: { success, result }. Errors if the node, property, or method cannot be found.',
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        nodePath: {
+          type: 'string',
+          description:
+            'Node path, scene-relative (e.g. "Player/Wheel_L1") or absolute ("/root/Main/Player")',
+        },
+        property: {
+          type: 'string',
+          description: 'Property name to read. Mutually exclusive with method.',
+        },
+        method: {
+          type: 'string',
+          description: 'Method name to call. Mutually exclusive with property.',
+        },
+        args: {
+          type: 'array',
+          description:
+            'Positional arguments for method, in order. Vector2/Vector3/Color auto-convert from {x,y}/{x,y,z}/{r,g,b,a} objects. Ignored unless method is set.',
+          items: {},
+        },
+      },
+      required: ['nodePath'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: {
+        success: { type: 'boolean' },
+        result: {},
+        warnings: { type: 'array', items: { type: 'string' } },
+      },
+    },
+  },
 ] as const satisfies readonly ToolDefinition[];
 
 // --- Helpers ---
@@ -1696,6 +1759,163 @@ export async function handleRunScript(
         'Check get_debug_output for crash backtraces or runtime errors raised inside the script',
         'If the game has exited, call stop_project, then run_project again',
         'For long-running scripts, increase the timeout parameter',
+      ]),
+    );
+  }
+}
+
+const MAX_STEP_PHYSICS_FRAMES = 3600;
+
+export async function handleStepPhysicsFrames(
+  runner: GodotRunner,
+  args: OperationParams,
+): Promise<HandlerResult> {
+  args = normalizeParameters(args);
+
+  const sessionError = ensureRuntimeSession(runner, 'step physics frames');
+  if (sessionError) {
+    return sessionError;
+  }
+
+  const framesResult = optionalNumber(args, 'frames');
+  if (!framesResult.ok) return framesResult;
+  const frames = framesResult.value ?? 1;
+  if (!Number.isInteger(frames) || frames < 1 || frames > MAX_STEP_PHYSICS_FRAMES) {
+    return err(
+      createErrorResponse(
+        `frames must be a positive integer no greater than ${MAX_STEP_PHYSICS_FRAMES} (got: ${String(frames)})`,
+        [`Provide a whole number of physics frames in [1, ${MAX_STEP_PHYSICS_FRAMES}]`],
+      ),
+    );
+  }
+
+  // Scale the RPC timeout with the requested frame count so a large-but-valid
+  // wait doesn't spuriously time out; the bridge itself enforces the hard cap.
+  const timeoutMs = Math.max(10000, frames * 200);
+
+  try {
+    const { response: responseStr, runtimeErrors } = await runner.sendCommandWithErrors(
+      'step_physics',
+      { frames },
+      timeoutMs,
+    );
+
+    const parsedResult = parseBridgeJson<{
+      success?: boolean;
+      error?: string;
+      framesStepped?: number;
+    }>(responseStr, 'step_physics');
+    if (!parsedResult.ok) return parsedResult;
+    const parsed = parsedResult.value;
+
+    if (parsed.error) {
+      return err(createErrorResponse(`step_physics_frames error: ${parsed.error}`, []));
+    }
+
+    const payload: Record<string, unknown> = {
+      success: true,
+      framesStepped: parsed.framesStepped,
+    };
+    attachRuntimeWarnings(payload, runtimeErrors);
+
+    return createStructuredResponse(payload);
+  } catch (error: unknown) {
+    return err(
+      createErrorResponse(`Failed to step physics frames: ${getErrorMessage(error)}`, [
+        'Check get_debug_output for crash backtraces or runtime errors',
+        'If the game has exited, call stop_project, then run_project again',
+      ]),
+    );
+  }
+}
+
+export async function handleGetRuntimeValue(
+  runner: GodotRunner,
+  args: OperationParams,
+): Promise<HandlerResult> {
+  args = normalizeParameters(args);
+
+  const sessionError = ensureRuntimeSession(runner, 'read a runtime value');
+  if (sessionError) {
+    return sessionError;
+  }
+
+  const nodePathResult = requireString(args, 'nodePath');
+  if (!nodePathResult.ok) return nodePathResult;
+
+  const propertyResult = optionalString(args, 'property');
+  if (!propertyResult.ok) return propertyResult;
+  const methodResult = optionalString(args, 'method');
+  if (!methodResult.ok) return methodResult;
+
+  if (!propertyResult.value && !methodResult.value) {
+    return err(
+      createErrorResponse('Provide either property or method', [
+        'Set property to read a value, or method (optionally with args) to call one',
+      ]),
+    );
+  }
+  if (propertyResult.value && methodResult.value) {
+    return err(
+      createErrorResponse('Provide only one of property or method, not both', [
+        'property and method are mutually exclusive per call',
+      ]),
+    );
+  }
+
+  let methodArgs: unknown[] = [];
+  if (methodResult.value) {
+    const rawArgs = args.args;
+    if (rawArgs !== undefined) {
+      if (!Array.isArray(rawArgs)) {
+        return err(
+          createErrorResponse('args must be an array when provided', [
+            'Provide method arguments as a JSON array, or omit it for a no-arg method',
+          ]),
+        );
+      }
+      methodArgs = rawArgs;
+    }
+  }
+
+  const cmdParams: Record<string, unknown> = { node_path: nodePathResult.value };
+  if (propertyResult.value) cmdParams.property = propertyResult.value;
+  if (methodResult.value) {
+    cmdParams.method = methodResult.value;
+    cmdParams.args = methodArgs;
+  }
+
+  try {
+    const { response: responseStr, runtimeErrors } = await runner.sendCommandWithErrors(
+      'get_runtime_value',
+      cmdParams,
+    );
+
+    const parsedResult = parseBridgeJson<{ success?: boolean; error?: string; result?: unknown }>(
+      responseStr,
+      'get_runtime_value',
+    );
+    if (!parsedResult.ok) return parsedResult;
+    const parsed = parsedResult.value;
+
+    if (parsed.error) {
+      return err(
+        createErrorResponse(`get_runtime_value error: ${parsed.error}`, [
+          'Check the node path resolves in the running scene (get_scene_tree shows the authored layout, not runtime-spawned nodes like fired projectiles)',
+          'Use get_class_doc to confirm the property/method name and signature',
+        ]),
+      );
+    }
+
+    const payload: Record<string, unknown> = { success: true, result: parsed.result };
+    attachRuntimeWarnings(payload, runtimeErrors);
+
+    return createStructuredResponse(payload);
+  } catch (error: unknown) {
+    return err(
+      createErrorResponse(`Failed to get runtime value: ${getErrorMessage(error)}`, [
+        'Check get_debug_output for crash backtraces or runtime errors',
+        'If the game has exited, call stop_project, then run_project again',
       ]),
     );
   }

@@ -5,9 +5,10 @@
 </p>
 
 > [!NOTE]
-> This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling, with two additions on top of upstream:
+> This is a personal fork of [Erodenn/godot-mcp-runtime](https://github.com/Erodenn/godot-mcp-runtime) by Owen Sterling, with three additions on top of upstream:
 > - A `GODOT_MCP_TRANSPORT=http` option (see [HTTP transport](#http-transport)) so the server can run persistently on a remote host instead of only as a locally-spawned stdio subprocess.
 > - Script CRUD tools — `create_script`, `update_script`, `edit_script`, `rename_script`, `delete_scripts`, `read_script`, and `get_script_info`, filesystem-only `.gd` operations that work without a running Godot process; `rename_script` also rewrites `res://` references across `.tscn`/`.gd` files. See [`docs/tools.md`](docs/tools.md#script-files-no-godot-process-required) for the full list.
+> - Debugging/introspection tools born from real agent debugging sessions where the existing surface forced a `run_project` + throwaway `run_script` round trip just to answer a simple question: `get_node_properties` gains `includeGlobal` (composed global transform) and `includeMeshBounds` (mesh AABB, local and world-space) per node; `set_node_properties` can now persist `NodePath`/Node-reference exports; `get_class_doc` reflects a class's methods/properties/signals via `ClassDB` without a running project; and two new runtime tools, `step_physics_frames` and `get_runtime_value`, read a single live value or advance physics without writing a full script. Also fixes two real bugs found in the process: `simulate_input`'s `action` type now dispatches a genuine `InputEventAction` (it previously only touched `Input`'s internal action state, so `_input()`/`_unhandled_input()` never saw it), and one-shot headless operations (`validate`, `get_node_properties`, etc.) no longer try to rebind the bridge's TCP port when a live `run_project`/`attach_project` session is already using it. See [`docs/tools.md`](docs/tools.md) for the full list.
 >
 > Not published to npm — built from source and run directly with `node`. All upstream credit and the original MIT license apply; see [LICENSE](LICENSE) for both copyright notices.
 
@@ -48,14 +49,17 @@ Think of it as [Playwright MCP](https://github.com/microsoft/playwright-mcp), bu
 
 **Built for agents.** Every tool is purpose-built and self-documenting. When something fails, the response tells the agent how to fix it; when something succeeds, it points toward the next step. The result is an AI that stays unstuck and self-corrects without needing you to nudge it along.
 
-**Headless editing.** Create scenes, add nodes, set properties, attach scripts, connect signals, validate GDScript. All the standard operations, no editor window required.
+**Headless editing.** Create scenes, add nodes, set properties, attach scripts, connect signals, validate GDScript. All the standard operations, no editor window required. `get_node_properties` can also report a node's composed global transform and a mesh's AABB (local and world-space) without a running project, and `set_node_properties` can persist `NodePath`/Node-reference exports.
 
 **Runtime bridge.** When `run_project` or `attach_project` is called, the server injects `McpBridge` as an autoload. This opens a localhost-only TCP listener (both auto-select a free port when `bridgePort` is omitted; pass `bridgePort` to pin a specific port) and enables:
 
 - **Screenshots:** Capture the viewport — by default returns a 960x540 preview inline plus the full PNG on disk; use `responseMode: 'full'` for pixel-perfect or `'path_only'` to skip the inline image
-- **Input simulation:** Batched sequences of key presses, mouse clicks, mouse motion, UI element clicks by name or path, Godot action events, and timed waits
+- **Input simulation:** Batched sequences of key presses, mouse clicks, mouse motion, UI element clicks by name or path, genuine Godot action events (a real `InputEventAction`, so `_input()`/`_unhandled_input()` see it), and timed waits
 - **UI discovery:** Walk the live scene tree and collect every visible Control node with its position, type, text content, and disabled state
 - **Live script execution:** Compile and run arbitrary GDScript with full SceneTree access while the game is running
+- **Single-value reads and physics stepping:** `get_runtime_value` reads one property or calls one method on a live node; `step_physics_frames` advances the physics clock N ticks — both without writing a throwaway `run_script`
+
+**Class reflection.** `get_class_doc` reflects any Godot class's methods, properties, signals, and constants via `ClassDB` — headless, no running project needed — so an agent can confirm a method/property actually exists before relying on it instead of discovering the surface area empirically.
 
 **Background mode.** Pass `background: true` to `run_project` and the Godot window moves off-screen (positioned at `(-9999, -9999)`) with physical input blocked: borderless, unfocusable, mouse-passthrough. Programmatic input, screenshots, and all runtime tools work exactly the same. Useful for automated agent-driven testing where the window shouldn't be visible or interactive.
 

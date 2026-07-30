@@ -89,6 +89,8 @@ func _init():
 			disconnect_signal(params)
 		"validate_resource":
 			validate_resource(params)
+		"get_class_doc":
+			get_class_doc(params)
 		# Batch operations
 		"validate_batch":
 			validate_batch(params)
@@ -568,12 +570,23 @@ func get_node_properties(params: Dictionary) -> void:
 	for node_spec in params.nodes:
 		var node_path = node_spec.get("node_path", "")
 		var changed_only = node_spec.get("changed_only", false)
+		var include_global = node_spec.get("include_global", false)
+		var include_mesh_bounds = node_spec.get("include_mesh_bounds", false)
 		var node = find_node_by_path(scene_root, node_path)
 		if node == null:
 			results.append({"nodePath": node_path, "error": "Node not found"})
 		else:
 			var props = _collect_node_properties(node, changed_only, defaults_cache)
-			results.append({"nodePath": node_path, "nodeType": node.get_class(), "properties": props})
+			var entry = {"nodePath": node_path, "nodeType": node.get_class(), "properties": props}
+			if include_global:
+				var global_info = _collect_global_transform(node)
+				if global_info != null:
+					entry["global"] = global_info
+			if include_mesh_bounds:
+				var bounds_info = _collect_mesh_bounds(node, include_global)
+				if bounds_info != null:
+					entry["meshBounds"] = bounds_info
+			results.append(entry)
 
 	# Free cached default instances; they were created via instantiate_class.
 	for klass in defaults_cache:
@@ -582,6 +595,67 @@ func get_node_properties(params: Dictionary) -> void:
 			inst.free()
 
 	print(JSON.stringify({"results": results}))
+
+# Composes a Node3D/Node2D's global transform by walking its parent chain. This
+# works even though headless ops never add the loaded scene to the live
+# SceneTree (see load_scene_instance) — Node3D/Node2D transform composition
+# depends only on Node parent/child links, not tree membership. Returns null
+# for non-spatial node types (Node, Control, etc.), which have no global
+# transform to report.
+#
+# This exists because local per-node scale/rotation (what the rest of
+# get_node_properties already returns) doesn't tell you the *effective*
+# transform after compounding through the parent chain — the actual thing
+# that determines how something renders. A child scaled 1x under a parent
+# scaled 3x renders at 3x; reading only the child's own properties looks
+# identical to that same child under an unscaled parent.
+func _collect_global_transform(node: Node):
+	if node is Node3D:
+		var n3: Node3D = node
+		var gt := n3.global_transform
+		var euler := gt.basis.get_euler()
+		var scale := gt.basis.get_scale()
+		return {
+			"position": {"x": gt.origin.x, "y": gt.origin.y, "z": gt.origin.z},
+			"rotation": {"x": euler.x, "y": euler.y, "z": euler.z},
+			"scale": {"x": scale.x, "y": scale.y, "z": scale.z},
+		}
+	elif node is Node2D:
+		var n2: Node2D = node
+		return {
+			"position": {"x": n2.global_position.x, "y": n2.global_position.y},
+			"rotation": n2.global_rotation,
+			"scale": {"x": n2.global_scale.x, "y": n2.global_scale.y},
+		}
+	return null
+
+# Returns a MeshInstance3D's mesh AABB in local (unscaled geometry) space and,
+# when include_global is set, that same AABB carried through the node's global
+# transform. Local answers "how big is the actual mesh data"; global answers
+# "how big does it actually render, in world units" — together they're what's
+# needed to tell an intentionally-small mesh apart from a scale-hierarchy bug,
+# without spinning up run_project + run_script just to call mesh.get_aabb().
+# Returns null for non-mesh nodes or a mesh-less MeshInstance3D.
+func _collect_mesh_bounds(node: Node, include_global: bool):
+	if not (node is MeshInstance3D):
+		return null
+	var mesh_instance: MeshInstance3D = node
+	if mesh_instance.mesh == null:
+		return null
+	var local_aabb: AABB = mesh_instance.mesh.get_aabb()
+	var result = {
+		"localAabb": {
+			"position": {"x": local_aabb.position.x, "y": local_aabb.position.y, "z": local_aabb.position.z},
+			"size": {"x": local_aabb.size.x, "y": local_aabb.size.y, "z": local_aabb.size.z},
+		}
+	}
+	if include_global:
+		var global_aabb: AABB = mesh_instance.global_transform * local_aabb
+		result["globalAabb"] = {
+			"position": {"x": global_aabb.position.x, "y": global_aabb.position.y, "z": global_aabb.position.z},
+			"size": {"x": global_aabb.size.x, "y": global_aabb.size.y, "z": global_aabb.size.z},
+		}
+	return result
 
 # Get full hierarchical tree structure of a scene
 func get_scene_tree(params):
@@ -864,12 +938,98 @@ func validate_resource(params):
 	print(JSON.stringify({"valid": result.valid, "errors": result.errors}))
 
 # ============================================
+# CLASS REFLECTION
+# ============================================
+
+# Reflect a Godot engine (or project global) class via ClassDB: its parent
+# class, methods, properties, signals, and integer constants. Exists to answer
+# questions like "does VehicleWheel3D have an is_in_contact() method" directly,
+# instead of the only prior option — spinning up run_project and burning a
+# couple of run_script round trips of empirical trial-and-error against a live
+# instance just to discover an engine class's surface area. Doc *comments*
+# (the prose in the editor's Help panel) come from a separate XML doc-data
+# source not available outside the editor process, so this returns signatures
+# only — still enough to confirm whether a member exists and its shape.
+#
+# include_inherited defaults to false (this class's own members only) to keep
+# responses focused — Node3D's fully inherited surface down through Object is
+# hundreds of members. Pass true to see the full flattened list instead; the
+# returned `inherits` field names the immediate parent to walk manually either way.
+func get_class_doc(params: Dictionary) -> void:
+	var class_name_param: String = params.get("class_name", "")
+	if class_name_param == "":
+		print(JSON.stringify({"error": "class_name is required"}))
+		return
+	if not ClassDB.class_exists(class_name_param):
+		print(JSON.stringify({"error": "Unknown class: " + class_name_param}))
+		return
+
+	var include_inherited: bool = params.get("include_inherited", false)
+	var no_inheritance := not include_inherited
+
+	var methods: Array = []
+	for m in ClassDB.class_get_method_list(class_name_param, no_inheritance):
+		var arg_names: Array = []
+		for a in m.get("args", []):
+			arg_names.append(a.get("name", ""))
+		methods.append({
+			"name": m.get("name", ""),
+			"args": arg_names,
+			"returnType": _type_name_from_prop(m.get("return", {})),
+		})
+
+	var properties: Array = []
+	for p in ClassDB.class_get_property_list(class_name_param, no_inheritance):
+		properties.append({
+			"name": p.get("name", ""),
+			"type": _type_name_from_prop(p),
+		})
+
+	var signals: Array = []
+	for s in ClassDB.class_get_signal_list(class_name_param, no_inheritance):
+		var sig_arg_names: Array = []
+		for a in s.get("args", []):
+			sig_arg_names.append(a.get("name", ""))
+		signals.append({"name": s.get("name", ""), "args": sig_arg_names})
+
+	var constants: Dictionary = {}
+	for c in ClassDB.class_get_integer_constant_list(class_name_param, no_inheritance):
+		constants[c] = ClassDB.class_get_integer_constant(class_name_param, c)
+
+	print(JSON.stringify({
+		"className": class_name_param,
+		"inherits": ClassDB.get_parent_class(class_name_param),
+		"isInstantiable": ClassDB.can_instantiate(class_name_param),
+		"methods": methods,
+		"properties": properties,
+		"signals": signals,
+		"constants": constants,
+	}))
+
+# Best-effort Variant type name for a ClassDB property/return-value dict.
+func _type_name_from_prop(prop: Dictionary) -> String:
+	if prop.has("class_name") and prop.class_name != "":
+		return prop.class_name
+	if prop.has("type"):
+		return type_string(prop.type)
+	return "Variant"
+
+# ============================================
 # BATCH OPERATIONS
 # ============================================
 
-# Helper: coerce a JSON-parsed value to a GDScript type (Vector2, Vector3, Color)
+# Helper: coerce a JSON-parsed value to a GDScript type (Vector2, Vector3, Color,
+# NodePath). NodePath (and other non-Vector/Color Object-ish types) has no natural
+# JSON shape, so it uses an explicit discriminator: {"__type": "NodePath", "value": "..."}.
+# This is the one case set_node_properties' own docs used to say "use run_script"
+# for — run_script only mutates a live instance, though, so it could never actually
+# persist a NodePath/Node-reference export (e.g. `@export var target: Node3D`) back
+# into the .tscn file. Routing it through the same coercion path set_node_properties
+# already uses closes that gap.
 func _coerce_property_value(value):
 	if typeof(value) == TYPE_DICTIONARY:
+		if value.has("__type") and value.__type == "NodePath" and value.has("value"):
+			return NodePath(value.value)
 		if value.has("x") and value.has("y"):
 			if value.has("z"):
 				return Vector3(value.x, value.y, value.z)

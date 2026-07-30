@@ -26,6 +26,8 @@ import {
   handleRunProject,
   handleAttachProject,
   handleLaunchEditor,
+  handleStepPhysicsFrames,
+  handleGetRuntimeValue,
 } from '../../../src/tools/runtime-tools.js';
 import { fixtureProjectPath } from '../../helpers/fixture-paths.js';
 import type {
@@ -1574,5 +1576,180 @@ describe('handleTakeScreenshot bridge response shapes', () => {
     fake.setBridgeResponse(JSON.stringify({ path: screenshotPath, preview_path: '/etc/passwd' }));
     const result = await handleTakeScreenshot(fake.asRunner, { responseMode: 'preview' });
     expectErrorMatching(result, /preview path outside \.mcp\/screenshots\//i);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleStepPhysicsFrames
+// ---------------------------------------------------------------------------
+
+describe('handleStepPhysicsFrames', () => {
+  function setupActive(): RuntimeFake {
+    const fake = createRuntimeFake();
+    fake.setSession({
+      mode: 'spawned',
+      projectPath: '/p',
+      process: makeRunningProcess(),
+    });
+    fake.setBridgeResponse(JSON.stringify({ success: true, framesStepped: 1 }));
+    return fake;
+  }
+
+  it('errors when no active runtime session', async () => {
+    const fake = createRuntimeFake();
+    fake.setSession({ mode: null, projectPath: null });
+    const result = await handleStepPhysicsFrames(fake.asRunner, {});
+    expectErrorMatching(result, /No active runtime session/i);
+  });
+
+  it('defaults frames to 1 and forwards it to the bridge', async () => {
+    const fake = setupActive();
+    await handleStepPhysicsFrames(fake.asRunner, {});
+    expect(fake.bridgeCalls[0].command).toBe('step_physics');
+    expect(fake.bridgeCalls[0].params).toEqual({ frames: 1 });
+  });
+
+  it('forwards an explicit frames count', async () => {
+    const fake = setupActive();
+    fake.setBridgeResponse(JSON.stringify({ success: true, framesStepped: 30 }));
+    await handleStepPhysicsFrames(fake.asRunner, { frames: 30 });
+    expect(fake.bridgeCalls[0].params).toEqual({ frames: 30 });
+  });
+
+  it.each([0, -1, 1.5, 3601])(
+    'rejects an invalid frames value (%s) without calling the bridge',
+    async (frames) => {
+      const fake = setupActive();
+      const result = await handleStepPhysicsFrames(fake.asRunner, { frames });
+      expectErrorMatching(result, /frames must be a positive integer/i);
+      expect(fake.bridgeCalls).toHaveLength(0);
+    },
+  );
+
+  it('surfaces a bridge-side error', async () => {
+    const fake = setupActive();
+    fake.setBridgeResponse(JSON.stringify({ error: 'frames must be <= 3600' }));
+    const result = await handleStepPhysicsFrames(fake.asRunner, { frames: 10 });
+    expectErrorMatching(result, /step_physics_frames error/i);
+  });
+
+  it('returns framesStepped on success', async () => {
+    const fake = setupActive();
+    fake.setBridgeResponse(JSON.stringify({ success: true, framesStepped: 5 }));
+    const result = await handleStepPhysicsFrames(fake.asRunner, { frames: 5 });
+    expect(hasError(result)).toBe(false);
+    const envelope = unwrap(result);
+    const payload = JSON.parse(envelope.content[0]!.text!);
+    expect(payload).toEqual({ success: true, framesStepped: 5 });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleGetRuntimeValue
+// ---------------------------------------------------------------------------
+
+describe('handleGetRuntimeValue', () => {
+  function setupActive(): RuntimeFake {
+    const fake = createRuntimeFake();
+    fake.setSession({
+      mode: 'spawned',
+      projectPath: '/p',
+      process: makeRunningProcess(),
+    });
+    fake.setBridgeResponse(JSON.stringify({ success: true, result: 42 }));
+    return fake;
+  }
+
+  it('errors when no active runtime session', async () => {
+    const fake = createRuntimeFake();
+    fake.setSession({ mode: null, projectPath: null });
+    const result = await handleGetRuntimeValue(fake.asRunner, { nodePath: 'Tank' });
+    expectErrorMatching(result, /No active runtime session/i);
+  });
+
+  it('errors when neither property nor method is provided', async () => {
+    const fake = setupActive();
+    const result = await handleGetRuntimeValue(fake.asRunner, { nodePath: 'Tank' });
+    expectErrorMatching(result, /Provide either property or method/i);
+    expect(fake.bridgeCalls).toHaveLength(0);
+  });
+
+  it('errors when both property and method are provided', async () => {
+    const fake = setupActive();
+    const result = await handleGetRuntimeValue(fake.asRunner, {
+      nodePath: 'Tank',
+      property: 'linear_velocity',
+      method: 'is_in_contact',
+    });
+    expectErrorMatching(result, /only one of property or method/i);
+    expect(fake.bridgeCalls).toHaveLength(0);
+  });
+
+  it('sends node_path + property to the bridge', async () => {
+    const fake = setupActive();
+    await handleGetRuntimeValue(fake.asRunner, { nodePath: 'Tank', property: 'linear_velocity' });
+    expect(fake.bridgeCalls[0].command).toBe('get_runtime_value');
+    expect(fake.bridgeCalls[0].params).toEqual({
+      node_path: 'Tank',
+      property: 'linear_velocity',
+    });
+  });
+
+  it('sends node_path + method + args to the bridge', async () => {
+    const fake = setupActive();
+    await handleGetRuntimeValue(fake.asRunner, {
+      nodePath: 'Tank/Wheel_L1',
+      method: 'is_in_contact',
+      args: [],
+    });
+    expect(fake.bridgeCalls[0].params).toEqual({
+      node_path: 'Tank/Wheel_L1',
+      method: 'is_in_contact',
+      args: [],
+    });
+  });
+
+  it('omits args from the bridge call when not provided alongside method', async () => {
+    const fake = setupActive();
+    await handleGetRuntimeValue(fake.asRunner, { nodePath: 'Tank', method: 'queue_free' });
+    expect(fake.bridgeCalls[0].params).toEqual({
+      node_path: 'Tank',
+      method: 'queue_free',
+      args: [],
+    });
+  });
+
+  it('errors when args is provided but not an array', async () => {
+    const fake = setupActive();
+    const result = await handleGetRuntimeValue(fake.asRunner, {
+      nodePath: 'Tank',
+      method: 'apply_central_impulse',
+      args: 'not-an-array',
+    });
+    expectErrorMatching(result, /args must be an array/i);
+    expect(fake.bridgeCalls).toHaveLength(0);
+  });
+
+  it('surfaces a bridge-side error (e.g. node not found)', async () => {
+    const fake = setupActive();
+    fake.setBridgeResponse(JSON.stringify({ error: 'Node not found: Tank' }));
+    const result = await handleGetRuntimeValue(fake.asRunner, {
+      nodePath: 'Tank',
+      property: 'linear_velocity',
+    });
+    expectErrorMatching(result, /get_runtime_value error/i);
+  });
+
+  it('returns the result on success', async () => {
+    const fake = setupActive();
+    fake.setBridgeResponse(JSON.stringify({ success: true, result: { x: 1, y: 2, z: 3 } }));
+    const result = await handleGetRuntimeValue(fake.asRunner, {
+      nodePath: 'Tank',
+      property: 'linear_velocity',
+    });
+    expect(hasError(result)).toBe(false);
+    const envelope = unwrap(result);
+    const payload = JSON.parse(envelope.content[0]!.text!);
+    expect(payload).toEqual({ success: true, result: { x: 1, y: 2, z: 3 } });
   });
 });
