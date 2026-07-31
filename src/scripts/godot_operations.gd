@@ -62,6 +62,8 @@ func _init():
 			create_scene(params)
 		"add_node":
 			add_node(params)
+		"instance_scene":
+			instance_scene(params)
 		"load_sprite":
 			load_sprite(params)
 		"export_mesh_library":
@@ -336,6 +338,66 @@ func _apply_add_node(scene_root: Node, op: Dictionary) -> Dictionary:
 		for property in op.properties:
 			new_node.set(property, _coerce_property_value(op.properties[property], new_node, property))
 	return {"ok": true, "error": ""}
+
+# Apply an instance_scene mutation without saving. Shared by standalone instance_scene
+# and batch_scene_operations so both paths validate identically.
+# Returns {"ok": bool, "error": String}; error is empty on success.
+func _apply_instance_scene(scene_root: Node, op: Dictionary) -> Dictionary:
+	var parent_path = "root"
+	if op.has("parent_node_path"):
+		parent_path = op.parent_node_path
+	var parent = find_node_by_path(scene_root, parent_path)
+	if not parent:
+		return {"ok": false, "error": "Parent node not found: " + parent_path}
+	if not op.has("child_scene_path") or op.child_scene_path == "":
+		return {"ok": false, "error": "child_scene_path is required for instance_scene"}
+	if not op.has("node_name") or op.node_name == "":
+		return {"ok": false, "error": "node_name is required for instance_scene"}
+	var child_full_path = normalize_scene_path(op.child_scene_path)
+	if not FileAccess.file_exists(child_full_path):
+		return {"ok": false, "error": "Scene file does not exist: " + child_full_path}
+	var packed = load(child_full_path)
+	if not packed or not (packed is PackedScene):
+		return {"ok": false, "error": "Failed to load scene as PackedScene: " + child_full_path}
+	var instance = packed.instantiate()
+	if not instance:
+		return {"ok": false, "error": "Failed to instantiate scene: " + child_full_path}
+	instance.name = op.node_name
+	# Parent before applying properties (matches _apply_add_node) so a NodePath property
+	# value can resolve siblings/ancestors outside the instance's own (already-built) subtree.
+	parent.add_child(instance)
+	# Only the instance root gets an owner assignment here — its internal children keep
+	# whatever ownership instantiate() already gave them. That's precisely what makes
+	# save_scene_to_path()/pack() serialize this as instance=ExtResource(...) instead of
+	# flattening the sub-scene's contents (see the duplicate_node fix above for what goes
+	# wrong when something reassigns owner on a nested instance's internals).
+	instance.owner = scene_root
+	if op.has("properties"):
+		for property in op.properties:
+			instance.set(property, _coerce_property_value(op.properties[property], instance, property))
+	return {"ok": true, "error": ""}
+
+# Instance an existing scene as a new child node in another scene
+func instance_scene(params):
+	printerr("Instancing scene into: " + params.scene_path)
+
+	var scene_root = load_scene_instance(params.scene_path)
+	if not scene_root:
+		quit(1)
+		return
+
+	var result = _apply_instance_scene(scene_root, params)
+	if not result.ok:
+		log_error(result.error)
+		quit(1)
+		return
+
+	if save_scene_to_path(scene_root, params.scene_path):
+		print("Scene '" + params.child_scene_path + "' instanced as '" + params.node_name + "' successfully")
+	else:
+		log_error("Failed to save scene after instancing scene")
+		quit(1)
+		return
 
 # Apply a load_sprite mutation without saving. Shared by standalone load_sprite
 # and batch_scene_operations.
@@ -791,7 +853,13 @@ func duplicate_node(params):
 		quit(1)
 		return
 
-	var duplicate = node.duplicate()
+	# Default flags (GROUPS|SIGNALS|SCRIPTS = 7) omit DUPLICATE_USE_INSTANTIATION, so a node
+	# that's itself the root of an instanced sub-scene gets its whole internal structure
+	# flattened into raw copied nodes instead of staying a clean instance=ExtResource(...)
+	# reference. Explicitly OR it in so nested tank/prop instances survive duplication intact.
+	var duplicate = node.duplicate(
+		Node.DUPLICATE_GROUPS | Node.DUPLICATE_SIGNALS | Node.DUPLICATE_SCRIPTS | Node.DUPLICATE_USE_INSTANTIATION
+	)
 	if params.has("new_name"):
 		duplicate.name = params.new_name
 	else:
@@ -807,12 +875,22 @@ func duplicate_node(params):
 
 	parent.add_child(duplicate)
 	duplicate.owner = scene_root
-	# Iterative BFS to set owner on all descendants — avoids recursion depth.
-	var queue: Array = duplicate.get_children()
-	while not queue.is_empty():
-		var current = queue.pop_front()
-		current.owner = scene_root
-		queue.append_array(current.get_children())
+	# Parallel BFS over the original and duplicated subtrees (same shape/order, since
+	# duplicate() clones structure 1:1): only reown a duplicate descendant whose ORIGINAL
+	# counterpart was itself owned by scene_root. A descendant owned by something else is
+	# internal to a nested instance that DUPLICATE_USE_INSTANTIATION already preserved above —
+	# forcibly reowning it (and recursing into it) is exactly what used to make pack() see two
+	# conflicting definitions for the same nested path ("name clashes... from a more nested
+	# instance"). Stop recursing at that boundary; its internals are the instance's business.
+	var original_queue: Array = node.get_children()
+	var duplicate_queue: Array = duplicate.get_children()
+	while not duplicate_queue.is_empty():
+		var orig_child = original_queue.pop_front()
+		var dup_child = duplicate_queue.pop_front()
+		if orig_child.owner == scene_root:
+			dup_child.owner = scene_root
+			original_queue.append_array(orig_child.get_children())
+			duplicate_queue.append_array(dup_child.get_children())
 
 	# Compute the new node's scene-relative path: parent path + "/" + duplicate.name.
 	# The scene tree isn't attached in headless mode so get_path() is unreliable;
@@ -1192,6 +1270,15 @@ func batch_scene_operations(params: Dictionary) -> void:
 					result["error"] = "scene_path required for add_node"
 				else:
 					var apply_result = _apply_add_node(scene_root, op)
+					if not apply_result.ok:
+						result["error"] = apply_result.error
+					else:
+						result["success"] = true
+			"instance_scene":
+				if scene_root == null:
+					result["error"] = "scene_path required for instance_scene"
+				else:
+					var apply_result = _apply_instance_scene(scene_root, op)
 					if not apply_result.ok:
 						result["error"] = apply_result.error
 					else:

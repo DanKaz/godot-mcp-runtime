@@ -105,6 +105,41 @@ export const sceneToolDefinitions = [
     },
   },
   {
+    name: 'instance_scene',
+    description:
+      'Instance an existing .tscn as a new child node in another scene — the headless equivalent of the editor\'s "Instance Child Scene". Use this instead of duplicate_node when you want a fresh copy of a scene (e.g. another tank/prop instance): it loads childScenePath as a PackedScene and adds a clean instance, so the child stays a proper instance=ExtResource(...) reference rather than being flattened into raw nodes. parentNodePath defaults to the scene root. Saves automatically. Errors if childScenePath does not exist or parentNodePath does not exist.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectPath: { type: 'string', description: 'Path to the Godot project directory' },
+        scenePath: {
+          type: 'string',
+          description: 'Scene file path relative to the project — where the instance is added',
+        },
+        childScenePath: {
+          type: 'string',
+          description:
+            'Path to the .tscn to instance, relative to the project (e.g. "scenes/tanks/tank.tscn")',
+        },
+        nodeName: {
+          type: 'string',
+          description: 'Name for the new instance node as it appears in the scene tree',
+        },
+        parentNodePath: {
+          type: 'string',
+          description:
+            'Parent node path from scene root (e.g. "root/Players"). Defaults to the root node.',
+        },
+        properties: {
+          type: 'object',
+          description:
+            'Initial property values to set on the instance root after adding it (e.g. position3d)',
+        },
+      },
+      required: ['projectPath', 'scenePath', 'childScenePath', 'nodeName'],
+    },
+  },
+  {
     name: 'load_sprite',
     description:
       'Set the texture on an existing Sprite2D, Sprite3D, or TextureRect node. Use this when the node already exists; for new nodes, pass texture via add_node properties. Saves automatically. texturePath must be a real file under projectPath. Returns a plain-text confirmation message naming the loaded texture. Errors if the node is not one of those three classes, or the texture file does not exist.',
@@ -172,7 +207,7 @@ export const sceneToolDefinitions = [
   {
     name: 'batch_scene_operations',
     description:
-      'Use this instead of chaining add_node / load_sprite / save_scene calls when you have multiple mutations on the same or related scenes — runs in one Godot process (~3s startup avoided per call) and shares an in-memory scene cache, saving once at the end. Each item picks its sub-operation (add_node, load_sprite, save) and supplies its own params; abortOnError stops on first failure (default false continues). Returns: results[] in input order, each tagged with operation and scenePath plus success or error.',
+      'Use this instead of chaining add_node / instance_scene / load_sprite / save_scene calls when you have multiple mutations on the same or related scenes — runs in one Godot process (~3s startup avoided per call) and shares an in-memory scene cache, saving once at the end. Each item picks its sub-operation (add_node, instance_scene, load_sprite, save) and supplies its own params; abortOnError stops on first failure (default false continues). Returns: results[] in input order, each tagged with operation and scenePath plus success or error.',
     annotations: { destructiveHint: true },
     inputSchema: {
       type: 'object',
@@ -187,17 +222,27 @@ export const sceneToolDefinitions = [
             properties: {
               operation: {
                 type: 'string',
-                enum: ['add_node', 'load_sprite', 'save'],
+                enum: ['add_node', 'instance_scene', 'load_sprite', 'save'],
                 description: 'The sub-operation to perform',
               },
               scenePath: { type: 'string', description: 'Scene file path for this operation' },
               nodeType: { type: 'string', description: '[add_node] Node class to instantiate' },
-              nodeName: { type: 'string', description: '[add_node] Name for the new node' },
+              childScenePath: {
+                type: 'string',
+                description: '[instance_scene] Path to the .tscn to instance',
+              },
+              nodeName: {
+                type: 'string',
+                description: '[add_node, instance_scene] Name for the new node',
+              },
               parentNodePath: {
                 type: 'string',
-                description: '[add_node] Parent node path (defaults to root)',
+                description: '[add_node, instance_scene] Parent node path (defaults to root)',
               },
-              properties: { type: 'object', description: '[add_node] Initial property values' },
+              properties: {
+                type: 'object',
+                description: '[add_node, instance_scene] Initial property values',
+              },
               nodePath: { type: 'string', description: '[load_sprite] Target node path' },
               texturePath: {
                 type: 'string',
@@ -316,6 +361,61 @@ export async function handleAddNode(
     parsed.value.projectPath,
     'Failed to add node',
     ['Check if the node type is valid', 'Ensure the parent node path exists'],
+  );
+}
+
+export async function handleInstanceScene(
+  runner: GodotRunner,
+  args: OperationParams,
+): Promise<HandlerResult> {
+  args = normalizeParameters(args);
+  const parsed = parseSceneArgs(args);
+  if (!parsed.ok) return parsed;
+
+  const childScenePath = requireString(args, 'childScenePath');
+  if (!childScenePath.ok) return childScenePath;
+  if (!validateSubPath(parsed.value.projectPath, childScenePath.value)) {
+    return err(
+      createErrorResponse('Valid childScenePath is required', [
+        'Provide a relative scene path that stays inside the project directory',
+      ]),
+    );
+  }
+  const childSceneFullPath = join(parsed.value.projectPath, childScenePath.value);
+  if (!existsSync(childSceneFullPath)) {
+    return err(
+      createErrorResponse(`Scene file does not exist: ${childScenePath.value}`, [
+        'Ensure the childScenePath is correct',
+      ]),
+    );
+  }
+
+  const nodeName = requireString(args, 'nodeName');
+  if (!nodeName.ok) return nodeName;
+
+  const properties = optionalObject(args, 'properties');
+  if (!properties.ok) return properties;
+
+  const params: OperationParams = {
+    scenePath: parsed.value.scenePath,
+    childScenePath: childScenePath.value,
+    nodeName: nodeName.value,
+  };
+  if (args.parentNodePath !== undefined) {
+    const parentNodePath = parseRequiredNodePath(args, 'parentNodePath');
+    if (!parentNodePath.ok) return parentNodePath;
+    params.parentNodePath = parentNodePath.value;
+  }
+  if (properties.value && Object.keys(properties.value).length > 0) {
+    params.properties = properties.value;
+  }
+  return executeSceneOp(
+    runner,
+    'instance_scene',
+    params,
+    parsed.value.projectPath,
+    'Failed to instance scene',
+    ['Check if the childScenePath is valid', 'Ensure the parent node path exists'],
   );
 }
 

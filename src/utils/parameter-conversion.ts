@@ -11,6 +11,7 @@ const parameterMappings = {
   parent_path: 'parentPath',
   node_type: 'nodeType',
   node_name: 'nodeName',
+  child_scene_path: 'childScenePath',
   texture_path: 'texturePath',
   node_path: 'nodePath',
   node_paths: 'nodePaths',
