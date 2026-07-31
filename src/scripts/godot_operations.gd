@@ -336,7 +336,8 @@ func _apply_add_node(scene_root: Node, op: Dictionary) -> Dictionary:
 	new_node.owner = scene_root
 	if op.has("properties"):
 		for property in op.properties:
-			new_node.set(property, _coerce_property_value(op.properties[property], new_node, property))
+			var real_property = _resolve_property_name(property)
+			new_node.set(real_property, _coerce_property_value(op.properties[property], new_node, real_property))
 	return {"ok": true, "error": ""}
 
 # Apply an instance_scene mutation without saving. Shared by standalone instance_scene
@@ -374,7 +375,8 @@ func _apply_instance_scene(scene_root: Node, op: Dictionary) -> Dictionary:
 	instance.owner = scene_root
 	if op.has("properties"):
 		for property in op.properties:
-			instance.set(property, _coerce_property_value(op.properties[property], instance, property))
+			var real_property = _resolve_property_name(property)
+			instance.set(real_property, _coerce_property_value(op.properties[property], instance, real_property))
 	return {"ok": true, "error": ""}
 
 # Instance an existing scene as a new child node in another scene
@@ -1145,6 +1147,17 @@ func _type_name_from_prop(prop: Dictionary) -> String:
 # _compute_global_transform_3d) and assign that instead. A property declared
 # as NodePath itself (e.g. `@export var target_path: NodePath`, resolved
 # manually via get_node() in code) gets the literal path, unchanged.
+# Some tool-facing schemas expose a synthetic property name as a caller
+# convenience — e.g. "position3d" disambiguates a Vector3 position from
+# Node2D's Vector2 "position" at the API level — that isn't a real Godot
+# property. set() on an unknown property name silently no-ops instead of
+# erroring, so callers of add_node/instance_scene with a "position3d" key
+# would see it vanish with no error. Translate before applying.
+func _resolve_property_name(prop_name: String) -> String:
+	if prop_name == "position3d":
+		return "position"
+	return prop_name
+
 func _coerce_property_value(value, node: Node = null, prop_name: String = ""):
 	if typeof(value) == TYPE_DICTIONARY:
 		if value.has("__type") and value.__type == "NodePath" and value.has("value"):
