@@ -53,6 +53,7 @@ import {
 import {
   handleCreateScene,
   handleAddNode,
+  handleInstanceScene,
   handleLoadSprite,
   handleSaveScene,
   handleExportMeshLibrary,
@@ -112,6 +113,7 @@ export const toolDispatch = {
   // Scene tools
   create_scene: handleCreateScene,
   add_node: handleAddNode,
+  instance_scene: handleInstanceScene,
   load_sprite: handleLoadSprite,
   save_scene: handleSaveScene,
   export_mesh_library: handleExportMeshLibrary,

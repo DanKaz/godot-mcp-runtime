@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   handleCreateScene,
   handleAddNode,
+  handleInstanceScene,
   handleLoadSprite,
   handleSaveScene,
   handleExportMeshLibrary,
@@ -193,6 +194,122 @@ describe('handleAddNode', () => {
     expect(hasError(result)).toBe(false);
     const text = unwrap(result).content[0].text;
     expect(text).toContain('added successfully');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleInstanceScene
+// ---------------------------------------------------------------------------
+
+describe('handleInstanceScene', () => {
+  // main.tscn is the fixture's own scene file — reused here purely as "a .tscn that exists
+  // on disk", the same way handleLoadSprite's tests reuse placeholder.png as "a texture that
+  // exists". These are argument-validation tests against a fake runner; they never actually
+  // instance it.
+  const validChildScenePath = fixtureScenePath;
+
+  it('rejects missing projectPath', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      scenePath: fixtureScenePath,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /projectPath/i);
+  });
+
+  it('rejects projectPath containing ..', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      projectPath: '../evil',
+      scenePath: fixtureScenePath,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /invalid project path/i);
+  });
+
+  it('rejects nonexistent project', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      projectPath: '/no/project',
+      scenePath: fixtureScenePath,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /not a valid godot project/i);
+  });
+
+  it('rejects missing childScenePath', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /childScenePath/i);
+  });
+
+  it('rejects childScenePath containing ..', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: '../escape.tscn',
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /childScenePath/i);
+  });
+
+  it('rejects a nonexistent childScenePath', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: 'ghost.tscn',
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /scene file does not exist/i);
+  });
+
+  it('rejects missing nodeName', async () => {
+    const fake = createFakeRunner();
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: validChildScenePath,
+    });
+    expectErrorMatching(result, /nodeName/i);
+  });
+
+  it('treats empty Godot output as a failed operation', async () => {
+    const fake = createFakeRunner({ stdout: '' });
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expect(hasError(result)).toBe(true);
+  });
+
+  it('surfaces runner exceptions as a structured MCP error response', async () => {
+    const fake = createFakeRunner({ throws: new Error('boom') });
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expectErrorMatching(result, /boom/);
+  });
+
+  it('returns parsed result on successful runner output', async () => {
+    const fake = createFakeRunner({
+      stdout: "Scene 'main.tscn' instanced as 'Foo' successfully",
+    });
+    const result = await handleInstanceScene(fake.asRunner, {
+      ...validBase,
+      childScenePath: validChildScenePath,
+      nodeName: 'Foo',
+    });
+    expect(hasError(result)).toBe(false);
+    const text = unwrap(result).content[0].text;
+    expect(text).toContain('instanced');
   });
 });
 
