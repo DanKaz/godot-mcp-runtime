@@ -476,6 +476,128 @@ describe('find_node_by_path accepts root-name-prefixed paths (Bug #5)', () => {
   );
 });
 
+describe('add_node/instance_scene translate position3d to the real position property (Bug #7)', () => {
+  const tmpDirs: string[] = [];
+  let tmpProject: string;
+
+  beforeEach(() => {
+    tmpProject = makeTmpProject();
+    tmpDirs.push(tmpProject);
+  });
+
+  afterAll(() => cleanup(tmpDirs));
+
+  // Regression: "position3d" is a synthetic convenience key the tool schemas
+  // document (to disambiguate a Vector3 position from Node2D's Vector2
+  // "position"), but the GDScript side used to apply properties via
+  // node.set(property, ...) verbatim — "position3d" isn't a real Godot
+  // property, so it silently no-op'd and the node stayed at the origin. This
+  // bit both the standalone add_node/instance_scene tools AND
+  // batch_scene_operations, since both funnel through the same
+  // _apply_add_node/_apply_instance_scene helpers in godot_operations.gd.
+
+  itGodot(
+    'add_node (standalone): position3d sets a real Vector3 position',
+    async () => {
+      await runner.executeOperation(
+        'add_node',
+        {
+          scenePath: 'main.tscn',
+          nodeType: 'Node3D',
+          nodeName: 'Positioned3D',
+          properties: { position3d: { x: 1, y: 2, z: 3 } },
+        },
+        tmpProject,
+        30000,
+      );
+
+      // Node3D with no rotation/scale set serializes position as the trailing origin
+      // of a combined `transform = Transform3D(...)` line, not a standalone
+      // `position = Vector3(...)` property (that's Node2D's serialization shape).
+      const tscnContent = readFileSync(join(tmpProject, 'main.tscn'), 'utf8');
+      expect(tscnContent).toMatch(/Transform3D\(1,\s*0,\s*0,\s*0,\s*1,\s*0,\s*0,\s*0,\s*1,\s*1,\s*2,\s*3\)/);
+      expect(tscnContent).not.toContain('position3d');
+    },
+    60000,
+  );
+
+  itGodot(
+    'instance_scene (standalone): position3d sets a real Vector3 position on the instance root',
+    async () => {
+      await runner.executeOperation(
+        'instance_scene',
+        {
+          scenePath: 'main.tscn',
+          childScenePath: 'instanceable_child.tscn',
+          nodeName: 'PositionedInstance',
+          properties: { position3d: { x: 4, y: 5, z: 6 } },
+        },
+        tmpProject,
+        30000,
+      );
+
+      const tscnContent = readFileSync(join(tmpProject, 'main.tscn'), 'utf8');
+      expect(tscnContent).toMatch(/Transform3D\(1,\s*0,\s*0,\s*0,\s*1,\s*0,\s*0,\s*0,\s*1,\s*4,\s*5,\s*6\)/);
+      expect(tscnContent).not.toContain('position3d');
+    },
+    60000,
+  );
+
+  itGodot(
+    'batch_scene_operations: add_node position3d sets a real Vector3 position',
+    async () => {
+      await runner.executeOperation(
+        'batch_scene_operations',
+        {
+          operations: [
+            {
+              operation: 'add_node',
+              scenePath: 'main.tscn',
+              nodeType: 'Node3D',
+              nodeName: 'BatchPositioned3D',
+              properties: { position3d: { x: 7, y: 8, z: 9 } },
+            },
+          ],
+        },
+        tmpProject,
+        30000,
+      );
+
+      const tscnContent = readFileSync(join(tmpProject, 'main.tscn'), 'utf8');
+      expect(tscnContent).toMatch(/Transform3D\(1,\s*0,\s*0,\s*0,\s*1,\s*0,\s*0,\s*0,\s*1,\s*7,\s*8,\s*9\)/);
+      expect(tscnContent).not.toContain('position3d');
+    },
+    60000,
+  );
+
+  itGodot(
+    'batch_scene_operations: instance_scene position3d sets a real Vector3 position on the instance root',
+    async () => {
+      await runner.executeOperation(
+        'batch_scene_operations',
+        {
+          operations: [
+            {
+              operation: 'instance_scene',
+              scenePath: 'main.tscn',
+              childScenePath: 'instanceable_child.tscn',
+              nodeName: 'BatchPositionedInstance',
+              properties: { position3d: { x: 10, y: 11, z: 12 } },
+            },
+          ],
+        },
+        tmpProject,
+        30000,
+      );
+
+      const tscnContent = readFileSync(join(tmpProject, 'main.tscn'), 'utf8');
+      expect(tscnContent).toMatch(/Transform3D\(1,\s*0,\s*0,\s*0,\s*1,\s*0,\s*0,\s*0,\s*1,\s*10,\s*11,\s*12\)/);
+      expect(tscnContent).not.toContain('position3d');
+    },
+    60000,
+  );
+});
+
 // --- helpers ---
 
 interface TreeNode {
