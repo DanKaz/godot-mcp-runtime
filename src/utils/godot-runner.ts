@@ -416,19 +416,21 @@ export class GodotRunner {
     }
 
     if (this.activeSessionMode === 'spawned' && this.activeProcess) {
-      logDebug('Killing existing Godot process before starting a new one');
-      this.closeConnection();
-      this.activeProcess.process.kill();
-      if (this.activeProjectPath && this.activeProjectPath !== projectPath) {
-        this.bridge.cleanup(this.activeProjectPath);
-      }
+      // Previously this fired a bare `.kill()` and moved straight on to spawning a new
+      // process, with no wait for the old one to actually exit and no SIGKILL escalation if
+      // it didn't - so a slow-to-die old process could still be holding the project's file
+      // locks/import cache/bridge port at the exact moment a brand-new process opened the
+      // same project path. stopProject() already does this properly (graceful shutdown
+      // attempt, wait, SIGKILL escalation, THEN bridge cleanup) - reuse it instead of a
+      // second, less careful teardown path.
+      logDebug('Tearing down existing spawned Godot process before starting a new one');
+      await this.stopProject();
     } else if (
       this.activeSessionMode === 'attached' &&
       this.activeProjectPath &&
       this.activeProjectPath !== projectPath
     ) {
-      this.closeConnection();
-      this.bridge.cleanup(this.activeProjectPath);
+      await this.stopProject();
     }
 
     if (!checkDisplayAvailable()) {
@@ -437,6 +439,11 @@ export class GodotRunner {
           'Godot requires a display to run a project window.',
       );
     }
+
+    // Self-heal a project.godot left with a dangling McpBridge autoload entry from an
+    // earlier crashed/killed session, same as executeOperation() already does for headless
+    // one-shot ops - so a fresh run_project call can't inherit stale bridge state either.
+    this.bridge.repairOrphaned(projectPath);
 
     const port = bridgePort ?? (await findFreePort());
     this.activeBridgePort = port;
